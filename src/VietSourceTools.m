@@ -1090,8 +1090,14 @@
     return [self.selectedVoiceId hasPrefix:@"google_"];
 }
 
-- (void)fetchGoogleTTSForIndex:(NSInteger)idx token:(NSUInteger)token completion:(void (^)(NSData * _Nullable mp3))completion {
-    if (idx < 0 || idx >= (NSInteger)self.chunks.count) {
+- (NSString *)urlEncodeQueryValue:(NSString *)str {
+    NSMutableCharacterSet *allowed = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    [allowed removeCharactersInString:@"&+=#?/"];
+    return [str stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+}
+
+- (void)fetchGoogleTTSForIndex:(NSInteger)idx token:(NSUInteger)token attempt:(NSInteger)attempt completion:(void(^)(NSData * _Nullable mp3))completion {
+    if (token != self.sessionToken || idx < 0 || idx >= (NSInteger)self.chunks.count) {
         if (completion) completion(nil);
         return;
     }
@@ -1101,26 +1107,34 @@
         return;
     }
     NSString *text = self.chunks[idx];
-    NSString *encoded = [text stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *encoded = [self urlEncodeQueryValue:text];
     NSString *spdParam = [self.selectedVoiceId isEqualToString:@"google_slow"] ? @"&ttsspeed=0.88" : @"";
     NSString *tl = [self.ttsLang isEqualToString:@"en"] ? @"en" : @"vi";
-    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&tl=%@&client=tw-ob%@&q=%@", tl, spdParam, encoded];
+    NSString *urlStr = (attempt == 0)
+        ? [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&tl=%@&client=tw-ob%@&q=%@", tl, spdParam, encoded]
+        : [NSString stringWithFormat:@"https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=%@&client=gtx%@&q=%@", tl, spdParam, encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) { if (completion) completion(nil); return; }
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.timeoutInterval = 8.0;
+    req.timeoutInterval = 10.0;
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"https://translate.google.com/" forHTTPHeaderField:@"Referer"];
 
     __block NSURLSessionDataTask *task = nil;
+    __weak typeof(self) weakSelf = self;
     task = [self.ttsSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (task) [self.activeTasks removeObject:task];
-            if (token != self.sessionToken) return;
+            if (task) [weakSelf.activeTasks removeObject:task];
+            if (!weakSelf || token != weakSelf.sessionToken) return;
             NSHTTPURLResponse *http = (NSHTTPURLResponse *)resp;
-            if (!err && http.statusCode == 200 && data.length > 500) {
-                self.audioCache[@(idx)] = data;
+            if (!err && http.statusCode == 200 && data.length > 160) {
+                weakSelf.audioCache[@(idx)] = data;
                 if (completion) completion(data);
+            } else if (attempt < 2) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [weakSelf fetchGoogleTTSForIndex:idx token:token attempt:(attempt + 1) completion:completion];
+                });
             } else {
                 if (completion) completion(nil);
             }
@@ -1128,6 +1142,10 @@
     }];
     [self.activeTasks addObject:task];
     [task resume];
+}
+
+- (void)fetchGoogleTTSForIndex:(NSInteger)idx token:(NSUInteger)token completion:(void(^)(NSData * _Nullable mp3))completion {
+    [self fetchGoogleTTSForIndex:idx token:token attempt:0 completion:completion];
 }
 
 - (void)findScrollViewsInView:(UIView *)view out:(NSMutableArray<UIScrollView *> *)out {
@@ -1254,6 +1272,7 @@
                     [self.audioPlayer play];
                     [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
                     [self fetchGoogleTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
+                    [self fetchGoogleTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
                     return;
                 }
             }
