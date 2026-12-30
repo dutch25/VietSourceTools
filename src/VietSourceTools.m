@@ -301,7 +301,7 @@
     st.adjustsFontSizeToFitWidth = YES;
     st.minimumScaleFactor = 0.68;
     st.lineBreakMode = NSLineBreakByTruncatingTail;
-    st.text = @"TTS Sẵn Sàng";
+    st.text = [self.ttsLang isEqualToString:@"en"] ? @"TTS Ready" : @"TTS Sẵn Sàng";
     [card addSubview:st];
     self.statusLabel = st;
 
@@ -904,8 +904,9 @@
 }
 
 - (NSString *)shortVoiceDisplayName {
+    BOOL isEn = [self.ttsLang isEqualToString:@"en"];
     if ([self.selectedVoiceId isEqualToString:@"google_vi"]) return @"Google";
-    if ([self.selectedVoiceId isEqualToString:@"google_slow"]) return @"GG Nhẹ";
+    if ([self.selectedVoiceId isEqualToString:@"google_slow"]) return isEn ? @"GG Slow" : @"GG Nhẹ";
     NSString *title = self.selectedVoiceTitle ?: @"TTS";
     NSRange openParen = [title rangeOfString:@"("];
     NSRange closeParen = [title rangeOfString:@")"];
@@ -916,15 +917,37 @@
     return title.length > 14 ? [[title substringToIndex:13] stringByAppendingString:@"…"] : title;
 }
 
+- (NSString *)localizedStatusState:(NSString *)stateText {
+    if (![self.ttsLang isEqualToString:@"en"]) return stateText;
+    static NSDictionary<NSString *, NSString *> *enMap = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        enMap = @{
+            @"Đang đọc": @"Reading",
+            @"Tạm dừng": @"Paused",
+            @"Đang tải": @"Loading",
+            @"Đang lật trang": @"Next page",
+            @"Hết trang": @"End of page",
+            @"Đã đọc xong": @"Finished",
+            @"Đã đọc hết": @"Finished",
+            @"Mạng lag, thử lại": @"Retrying…"
+        };
+    });
+    return enMap[stateText] ?: stateText;
+}
+
 - (NSString *)formattedStatusTextWithState:(NSString *)stateText {
+    BOOL isEn = [self.ttsLang isEqualToString:@"en"];
     NSInteger idx = MIN(self.currentChunk + 1, (NSInteger)self.chunks.count);
     NSTimeInterval totalSec = self.listenAccumulatedSec + (self.listenSessionStart ? [[NSDate date] timeIntervalSinceDate:self.listenSessionStart] : 0);
     NSInteger totalInt = MAX(0, (NSInteger)totalSec);
     NSInteger mins = totalInt / 60;
     NSInteger secs = totalInt % 60;
     NSString *vName = [self shortVoiceDisplayName];
-    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · 🎧%02ld:%02ld · %ldt",
-            stateText, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, self.pagesReadCount)];
+    NSString *locState = [self localizedStatusState:stateText];
+    NSString *pageUnit = isEn ? @"p" : @"t";
+    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · 🎧%02ld:%02ld · %ld%@",
+            locState, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, self.pagesReadCount), pageUnit];
 }
 
 - (void)updateMiniPlayerUIWithState:(NSString *)stateText dotColor:(UIColor *)dotColor {
