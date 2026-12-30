@@ -1725,41 +1725,49 @@
     return nil;
 }
 
-- (NSArray<NSValue *> *)lineRectsForRect:(CGRect)rect matchRange:(NSRange)hit inText:(NSString *)fullText chunkLength:(NSUInteger)chunkLen {
-    if (CGRectIsEmpty(rect) || fullText.length == 0) return @[];
-    NSUInteger effectiveLen = MIN(MAX(chunkLen, hit.length), fullText.length - hit.location);
-    if (effectiveLen == 0) return @[];
-
-    // Single-line or very short block: trim horizontally by character range
-    NSInteger numLines = MAX(1, (NSInteger)llround(rect.size.height / 24.0));
-    if (numLines == 1 || rect.size.height <= 30.0) {
-        CGFloat x0 = rect.origin.x + rect.size.width * ((CGFloat)hit.location / (CGFloat)fullText.length);
-        CGFloat x1 = rect.origin.x + rect.size.width * ((CGFloat)(hit.location + effectiveLen) / (CGFloat)fullText.length);
-        x0 = fmax(rect.origin.x, x0);
-        x1 = fmin(rect.origin.x + rect.size.width, fmax(x0 + 18.0, x1));
-        return @[[NSValue valueWithCGRect:CGRectMake(x0, rect.origin.y, x1 - x0, rect.size.height)]];
+- (NSArray<NSValue *> *)exactLineRectsForLabel:(UILabel *)label matchRange:(NSRange)hit chunkLength:(NSUInteger)chunkLen {
+    NSAttributedString *attr = label.attributedText;
+    if (attr.length == 0) {
+        NSString *txt = label.text ?: @"";
+        if (txt.length == 0) return @[];
+        UIFont *f = label.font ?: [UIFont systemFontOfSize:17.0];
+        attr = [[NSAttributedString alloc] initWithString:txt attributes:@{NSFontAttributeName: f}];
     }
+    NSUInteger effLen = MIN(MAX(chunkLen, hit.length), attr.length - hit.location);
+    if (effLen == 0) return @[];
 
-    CGFloat lineH = rect.size.height / (CGFloat)numLines;
-    CGFloat charsPerLine = fmax(12.0, (CGFloat)fullText.length / (CGFloat)numLines);
-    NSInteger startLine = MAX(0, MIN(numLines - 1, (NSInteger)floor((CGFloat)hit.location / charsPerLine)));
-    NSInteger endLine = MAX(startLine, MIN(numLines - 1, (NSInteger)floor((CGFloat)(hit.location + effectiveLen - 1) / charsPerLine)));
+    NSTextStorage *ts = [[NSTextStorage alloc] initWithAttributedString:attr];
+    NSLayoutManager *lm = [[NSLayoutManager alloc] init];
+    NSTextContainer *tc = [[NSTextContainer alloc] initWithSize:CGSizeMake(label.bounds.size.width, CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 0.0;
+    tc.maximumNumberOfLines = (NSUInteger)label.numberOfLines;
+    tc.lineBreakMode = label.lineBreakMode;
+    [lm addTextContainer:tc];
+    [ts addLayoutManager:lm];
 
+    NSRange glyphRange = [lm glyphRangeForCharacterRange:NSMakeRange(hit.location, effLen) actualCharacterRange:NULL];
     NSMutableArray<NSValue *> *out = [NSMutableArray array];
-    for (NSInteger li = startLine; li <= endLine; li++) {
-        CGFloat lineStartChar = (CGFloat)li * charsPerLine;
-        CGFloat lineEndChar = lineStartChar + charsPerLine;
-        CGFloat c0 = (li == startLine) ? fmax(lineStartChar, (CGFloat)hit.location) : lineStartChar;
-        CGFloat c1 = (li == endLine) ? fmin(lineEndChar, (CGFloat)(hit.location + effectiveLen)) : lineEndChar;
-        CGFloat f0 = fmax(0.0, fmin(1.0, (c0 - lineStartChar) / charsPerLine));
-        CGFloat f1 = fmax(f0, fmin(1.0, (c1 - lineStartChar) / charsPerLine));
-        CGFloat x0 = rect.origin.x + rect.size.width * f0;
-        CGFloat x1 = rect.origin.x + rect.size.width * f1;
-        if (x1 - x0 < 16.0) x1 = fmin(rect.origin.x + rect.size.width, x0 + 16.0);
-        CGFloat y = rect.origin.y + (CGFloat)li * lineH + 1.0;
-        [out addObject:[NSValue valueWithCGRect:CGRectMake(x0, y, x1 - x0, fmax(16.0, lineH - 2.0))]];
-    }
+    [lm enumerateEnclosingRectsForGlyphRange:glyphRange withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0) inTextContainer:tc usingBlock:^(CGRect rect, BOOL *stop) {
+        if (!CGRectIsEmpty(rect) && rect.size.width > 2 && rect.size.height > 2) {
+            CGRect conv = [label convertRect:rect toView:self.overlayWindow];
+            [out addObject:[NSValue valueWithCGRect:conv]];
+        }
+    }];
     return out;
+}
+
+- (NSArray<NSValue *> *)cleanBandRectForRect:(CGRect)rect matchRange:(NSRange)hit inText:(NSString *)fullText chunkLength:(NSUInteger)chunkLen {
+    if (CGRectIsEmpty(rect) || fullText.length == 0) return @[];
+    NSUInteger effLen = MIN(MAX(chunkLen, hit.length), fullText.length - hit.location);
+    if (fullText.length > effLen + 10 && rect.size.height > 32.0) {
+        CGFloat startRatio = (CGFloat)hit.location / (CGFloat)fullText.length;
+        CGFloat spanRatio = (CGFloat)MAX(effLen, (NSUInteger)16) / (CGFloat)fullText.length;
+        CGFloat yOff = rect.size.height * startRatio;
+        CGFloat sliceH = fmax(24.0, fmin(rect.size.height - yOff, rect.size.height * spanRatio + 6.0));
+        rect.origin.y += yOff;
+        rect.size.height = sliceH;
+    }
+    return @[[NSValue valueWithCGRect:rect]];
 }
 
 - (NSArray<NSValue *> *)findHighlightLineRectsInView:(UIView *)view window:(UIWindow *)win fullChunk:(NSString *)chunk n1:(NSString *)n1 n2:(NSString *)n2 hostView:(UIView * __autoreleasing *)outHost {
@@ -1779,8 +1787,10 @@
             if (hit.location == NSNotFound && n2.length >= 6) hit = [t rangeOfString:n2 options:NSCaseInsensitiveSearch];
             if (hit.location != NSNotFound) {
                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
+                NSArray<NSValue *> *exact = [self exactLineRectsForLabel:(UILabel *)view matchRange:hit chunkLength:chunk.length];
+                if (exact.count > 0) return exact;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self lineRectsForRect:r matchRange:hit inText:t chunkLength:chunk.length];
+                return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length];
             }
         }
     } else if ([view isKindOfClass:[UITextView class]]) {
@@ -1811,7 +1821,7 @@
                 }
             }
             CGRect r = [tv convertRect:tv.bounds toView:self.overlayWindow];
-            return [self lineRectsForRect:r matchRange:hit inText:t chunkLength:chunk.length];
+            return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length];
         }
     } else {
         NSArray *elems = view.accessibilityElements;
@@ -1828,7 +1838,7 @@
                             if (!CGRectIsEmpty(accFrame)) {
                                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
                                 CGRect ovRect = [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
-                                return [self lineRectsForRect:ovRect matchRange:hit inText:acc chunkLength:chunk.length];
+                                return [self cleanBandRectForRect:ovRect matchRange:hit inText:acc chunkLength:chunk.length];
                             }
                         }
                     }
@@ -1843,7 +1853,7 @@
             if (hit.location != NSNotFound) {
                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self lineRectsForRect:r matchRange:hit inText:acc chunkLength:chunk.length];
+                return [self cleanBandRectForRect:r matchRange:hit inText:acc chunkLength:chunk.length];
             }
         }
     }
