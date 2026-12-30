@@ -302,7 +302,7 @@
     [card addSubview:dot];
     self.statusDot = dot;
 
-    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(26, 9, w - 94, 18)];
+    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(26, 9, w - 114, 18)];
     st.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
     st.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     st.adjustsFontSizeToFitWidth = YES;
@@ -312,8 +312,16 @@
     [card addSubview:st];
     self.statusLabel = st;
 
+    UIButton *minBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    minBtn.frame = CGRectMake(w - 84, 6, 24, 24);
+    [minBtn setTitle:@"—" forState:UIControlStateNormal];
+    [minBtn setTitleColor:[UIColor colorWithWhite:0.82 alpha:1.0] forState:UIControlStateNormal];
+    minBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [minBtn addTarget:self action:@selector(minimizePlayerTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:minBtn];
+
     UIButton *expBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    expBtn.frame = CGRectMake(w - 64, 6, 26, 24);
+    expBtn.frame = CGRectMake(w - 58, 6, 24, 24);
     [expBtn setTitle:@"⤢" forState:UIControlStateNormal];
     [expBtn setTitleColor:[UIColor colorWithWhite:0.82 alpha:1.0] forState:UIControlStateNormal];
     expBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
@@ -322,7 +330,7 @@
     self.expandBtn = expBtn;
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    closeBtn.frame = CGRectMake(w - 34, 6, 26, 24);
+    closeBtn.frame = CGRectMake(w - 32, 6, 24, 24);
     [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor colorWithWhite:0.7 alpha:1.0] forState:UIControlStateNormal];
     closeBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
@@ -982,6 +990,18 @@
     [self showMiniPlayerAnimated];
     [self bringToFrontIfNeeded];
     [self playCurrentChunk];
+}
+
+- (void)minimizePlayerTapped {
+    if (self.miniPlayer.hidden) return;
+    [UIView animateWithDuration:0.22 animations:^{
+        self.miniPlayer.alpha = 0.0;
+        self.miniPlayer.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    } completion:^(BOOL finished) {
+        self.miniPlayer.hidden = YES;
+        self.miniPlayer.alpha = 1.0;
+        self.miniPlayer.transform = CGAffineTransformIdentity;
+    }];
 }
 
 - (void)showMiniPlayerAnimated {
@@ -2476,6 +2496,12 @@
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"VietSource Tools"
                                                                    message:(en ? @"TTS Mini Player & Reader Utilities" : @"Mini Player TTS & Tiện ích nhanh")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
+
+    if (self.miniPlayer.hidden && (self.isPlaying || self.chunks.count > 0)) {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔼 Show TTS Mini Player" : @"🔼 Hiện Mini Player TTS") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self showMiniPlayerAnimated];
+        }]];
+    }
 
     [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔊 Read Page (Open TTS Mini Player)" : @"🔊 Đọc truyện chữ (Mở Mini Player)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
