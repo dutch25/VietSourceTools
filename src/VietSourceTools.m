@@ -4,6 +4,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <Network/Network.h>
+#import <objc/message.h>
 #import "AmbientAudioSynth.h"
 
 @interface VSOverlayWindow : UIWindow
@@ -1756,14 +1757,59 @@
     return out;
 }
 
-- (NSArray<NSValue *> *)cleanBandRectForRect:(CGRect)rect matchRange:(NSRange)hit inText:(NSString *)fullText chunkLength:(NSUInteger)chunkLen {
+- (UIFont *)detectedReaderFontFromView:(UIView *)view {
+    if ([view respondsToSelector:@selector(font)]) {
+        id f = ((id (*)(id, SEL))objc_msgSend)(view, @selector(font));
+        if ([f isKindOfClass:[UIFont class]]) return (UIFont *)f;
+    }
+    if ([view respondsToSelector:@selector(attributedText)]) {
+        id attr = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        if ([attr isKindOfClass:[NSAttributedString class]] && ((NSAttributedString *)attr).length > 0) {
+            UIFont *f = [((NSAttributedString *)attr) attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+            if ([f isKindOfClass:[UIFont class]]) return f;
+        }
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSString *k in @[@"readerFontSize", @"novelFontSize", @"fontSize", @"textSize"]) {
+        double sz = [ud doubleForKey:k];
+        if (sz >= 11.0 && sz <= 40.0) return [UIFont systemFontOfSize:(CGFloat)sz];
+    }
+    return [UIFont systemFontOfSize:18.0];
+}
+
+- (NSArray<NSValue *> *)cleanBandRectForRect:(CGRect)rect matchRange:(NSRange)hit inText:(NSString *)fullText chunkLength:(NSUInteger)chunkLen font:(UIFont *)font {
     if (CGRectIsEmpty(rect) || fullText.length == 0) return @[];
     NSUInteger effLen = MIN(MAX(chunkLen, hit.length), fullText.length - hit.location);
-    if (fullText.length > effLen + 10 && rect.size.height > 32.0) {
+    if (effLen == 0) return @[];
+
+    if (fullText.length > effLen + 8 && rect.size.height > 28.0 && rect.size.width > 40.0) {
+        UIFont *useFont = font ?: [UIFont systemFontOfSize:18.0];
+        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:fullText attributes:@{NSFontAttributeName: useFont}];
+        NSTextStorage *ts = [[NSTextStorage alloc] initWithAttributedString:attr];
+        NSLayoutManager *lm = [[NSLayoutManager alloc] init];
+        NSTextContainer *tc = [[NSTextContainer alloc] initWithSize:CGSizeMake(rect.size.width, CGFLOAT_MAX)];
+        tc.lineFragmentPadding = 0.0;
+        [lm addTextContainer:tc];
+        [ts addLayoutManager:lm];
+        [lm ensureLayoutForTextContainer:tc];
+
+        CGRect used = [lm usedRectForTextContainer:tc];
+        NSRange glyphRange = [lm glyphRangeForCharacterRange:NSMakeRange(hit.location, effLen) actualCharacterRange:NULL];
+        CGRect matchBox = [lm boundingRectForGlyphRange:glyphRange inTextContainer:tc];
+
+        if (used.size.height > 10.0 && !CGRectIsEmpty(matchBox)) {
+            CGFloat scaleY = rect.size.height / used.size.height;
+            CGFloat yOff = matchBox.origin.y * scaleY;
+            CGFloat sliceH = fmax(22.0, fmin(rect.size.height - yOff, matchBox.size.height * scaleY));
+            rect.origin.y += yOff;
+            rect.size.height = sliceH;
+            return @[[NSValue valueWithCGRect:rect]];
+        }
+
         CGFloat startRatio = (CGFloat)hit.location / (CGFloat)fullText.length;
         CGFloat spanRatio = (CGFloat)MAX(effLen, (NSUInteger)16) / (CGFloat)fullText.length;
         CGFloat yOff = rect.size.height * startRatio;
-        CGFloat sliceH = fmax(24.0, fmin(rect.size.height - yOff, rect.size.height * spanRatio + 6.0));
+        CGFloat sliceH = fmax(22.0, fmin(rect.size.height - yOff, rect.size.height * spanRatio + 4.0));
         rect.origin.y += yOff;
         rect.size.height = sliceH;
     }
@@ -1790,7 +1836,7 @@
                 NSArray<NSValue *> *exact = [self exactLineRectsForLabel:(UILabel *)view matchRange:hit chunkLength:chunk.length];
                 if (exact.count > 0) return exact;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length];
+                return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length font:((UILabel *)view).font];
             }
         }
     } else if ([view isKindOfClass:[UITextView class]]) {
@@ -1821,7 +1867,7 @@
                 }
             }
             CGRect r = [tv convertRect:tv.bounds toView:self.overlayWindow];
-            return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length];
+            return [self cleanBandRectForRect:r matchRange:hit inText:t chunkLength:chunk.length font:tv.font];
         }
     } else {
         NSArray *elems = view.accessibilityElements;
@@ -1838,7 +1884,7 @@
                             if (!CGRectIsEmpty(accFrame)) {
                                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
                                 CGRect ovRect = [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
-                                return [self cleanBandRectForRect:ovRect matchRange:hit inText:acc chunkLength:chunk.length];
+                                return [self cleanBandRectForRect:ovRect matchRange:hit inText:acc chunkLength:chunk.length font:[self detectedReaderFontFromView:view]];
                             }
                         }
                     }
@@ -1853,7 +1899,7 @@
             if (hit.location != NSNotFound) {
                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self cleanBandRectForRect:r matchRange:hit inText:acc chunkLength:chunk.length];
+                return [self cleanBandRectForRect:r matchRange:hit inText:acc chunkLength:chunk.length font:[self detectedReaderFontFromView:view]];
             }
         }
     }
