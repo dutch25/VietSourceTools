@@ -47,7 +47,6 @@
 @property (nonatomic, strong) UIButton *scrollBtn;
 @property (nonatomic, strong) UIButton *bgThemeBtn;
 @property (nonatomic, strong) UIButton *netBtn;
-@property (nonatomic, strong) UIButton *fallbackBtn;
 @property (nonatomic, strong) UIButton *langBtn;
 @property (nonatomic, strong) UILabel *pitchLabel;
 @property (nonatomic, strong) UISlider *pitchSlider;
@@ -85,6 +84,7 @@
 @property (nonatomic, copy) NSString *selectedVoiceId;
 @property (nonatomic, copy) NSString *selectedVoiceTitle;
 @property (nonatomic, copy) NSString *ttsLang; // @"vi" or @"en"
+@property (nonatomic, copy) NSString *uiLang;  // @"vi" or @"en"
 @property (nonatomic, assign) BOOL autoTurnPage;
 @property (nonatomic, copy) NSString *lastPageSignature;
 @property (nonatomic, strong) NSMutableSet<NSString *> *visitedPageSignatures;
@@ -128,6 +128,7 @@
         inst.selectedVoiceId = savedVid ?: @"google_vi";
         inst.selectedVoiceTitle = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsVoiceTitle"] ?: @"Chị Google (Chuẩn)";
         inst.ttsLang = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsLang"] ?: @"vi";
+        inst.uiLang = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsUILang"] ?: @"vi";
         inst.netMode = [[NSUserDefaults standardUserDefaults] integerForKey:@"VSToolsNetMode"]; // default 0: WiFi Online / 4G Offline
         id kso = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsKeepScreenOn"];
         inst.keepScreenOn = kso ? [kso boolValue] : YES; // default YES while TTS is active
@@ -377,26 +378,20 @@
     sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     [exp addSubview:sep];
 
-    CGFloat bw = (w - 40.0) / 5.0;
-    UIButton *sBtn = [self makePillButton:@"📜 Cuộn" frame:CGRectMake(10, 8, bw, 30) action:@selector(toggleAutoScrollTapped)];
-    UIButton *rBtn = [self makePillButton:@"🎵 Nhạc" frame:CGRectMake(15 + bw, 8, bw, 30) action:@selector(showBgThemeSheet)];
+    CGFloat bw = (w - 35.0) / 4.0;
+    UIButton *sBtn = [self makePillButton:([self isEnglishUI] ? @"📜 Scroll" : @"📜 Cuộn") frame:CGRectMake(10, 8, bw, 30) action:@selector(toggleAutoScrollTapped)];
+    UIButton *rBtn = [self makePillButton:([self isEnglishUI] ? @"🎵 Music" : @"🎵 Nhạc") frame:CGRectMake(15 + bw, 8, bw, 30) action:@selector(showBgThemeSheet)];
     NSString *netTitle = (self.netMode == 0) ? @"📡 WiFi" : (self.netMode == 1) ? @"📡 4G" : @"📡 Off";
     UIButton *nBtn = [self makePillButton:netTitle frame:CGRectMake(20 + bw * 2, 8, bw, 30) action:@selector(cycleNetModeTapped)];
-    UIButton *fbBtn = [self makePillButton:@"🛡 iOS" frame:CGRectMake(25 + bw * 3, 8, bw, 30) action:@selector(toggleFallbackTapped)];
-    fbBtn.backgroundColor = self.fallbackToOfflineEnabled
-        ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.35]
-        : [UIColor colorWithWhite:1.0 alpha:0.10];
     NSString *lgTitle = [self.ttsLang isEqualToString:@"en"] ? @"🌐 EN" : @"🌐 VI";
-    UIButton *lBtn = [self makePillButton:lgTitle frame:CGRectMake(30 + bw * 4, 8, bw, 30) action:@selector(toggleLangTapped)];
+    UIButton *lBtn = [self makePillButton:lgTitle frame:CGRectMake(25 + bw * 3, 8, bw, 30) action:@selector(toggleLangTapped)];
     [exp addSubview:sBtn];
     [exp addSubview:rBtn];
     [exp addSubview:nBtn];
-    [exp addSubview:fbBtn];
     [exp addSubview:lBtn];
     self.scrollBtn = sBtn;
     self.bgThemeBtn = rBtn;
     self.netBtn = nBtn;
-    self.fallbackBtn = fbBtn;
     self.langBtn = lBtn;
 
     UILabel *pLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 46, 98, 20)];
@@ -1284,14 +1279,21 @@
     }
 }
 
-- (void)cycleSleepTimerTapped {
-    if (self.sleepMinutes == 0) self.sleepMinutes = 15;
-    else if (self.sleepMinutes == 15) self.sleepMinutes = 30;
-    else if (self.sleepMinutes == 30) self.sleepMinutes = 45;
-    else if (self.sleepMinutes == 45) self.sleepMinutes = 60;
-    else if (self.sleepMinutes == 60) self.sleepMinutes = -1;
-    else self.sleepMinutes = 0;
+- (BOOL)isEnglishUI {
+    return [self.uiLang isEqualToString:@"en"];
+}
 
+- (void)refreshUILanguageLabels {
+    BOOL en = [self isEnglishUI];
+    [self.voiceBtn setTitle:(en ? @"Voice ▾" : @"Giọng ▾") forState:UIControlStateNormal];
+    [self.scrollBtn setTitle:(en ? @"📜 Scroll" : @"📜 Cuộn") forState:UIControlStateNormal];
+    self.pitchLabel.text = [NSString stringWithFormat:(en ? @"🎵 Pitch: %.2fx" : @"🎵 Cao độ: %.2fx"), self.pitchMultiplier];
+    [self syncBgThemeUI];
+    [self updateSleepButtonTitle];
+}
+
+- (void)applySleepMinutes:(NSInteger)mins {
+    self.sleepMinutes = mins;
     [self.sleepCheckTimer invalidate];
     self.sleepCheckTimer = nil;
 
@@ -1317,6 +1319,57 @@
         self.sleepEndDate = nil;
     }
     [self updateSleepButtonTitle];
+}
+
+- (void)promptCustomSleepMinutes {
+    UIViewController *presenter = self.overlayWindow.rootViewController;
+    if (!presenter) return;
+    BOOL en = [self isEnglishUI];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:(en ? @"Custom Sleep Timer" : @"Hẹn Giờ Ngủ Tùy Chỉnh")
+                                                                   message:(en ? @"Enter minutes (1 - 360):" : @"Nhập số phút muốn hẹn tắt (1 - 360):")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.placeholder = @"e.g. 25";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:(en ? @"Set" : @"Đặt") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSInteger mins = [ac.textFields.firstObject.text integerValue];
+        if (mins > 0 && mins <= 360) {
+            [self applySleepMinutes:mins];
+        }
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:(en ? @"Cancel" : @"Hủy") style:UIAlertActionStyleCancel handler:nil]];
+    [presenter presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)cycleSleepTimerTapped {
+    UIViewController *presenter = self.overlayWindow.rootViewController;
+    if (!presenter) return;
+    BOOL en = [self isEnglishUI];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:(en ? @"Sleep Timer" : @"Hẹn Giờ Ngủ")
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Off" : @"Tắt hẹn giờ") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self applySleepMinutes:0];
+    }]];
+    for (NSNumber *m in @[@10, @15, @30, @45, @60, @90]) {
+        NSString *t = [NSString stringWithFormat:(en ? @"%ld minutes" : @"%ld phút"), (long)m.integerValue];
+        [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self applySleepMinutes:m.integerValue];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Stop at end of page" : @"Hết trang hiện tại") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self applySleepMinutes:-1];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏱ Custom minutes..." : @"⏱ Nhập số phút tùy chỉnh...") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self promptCustomSleepMinutes];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Cancel" : @"Đóng") style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController && self.sleepBtn) {
+        sheet.popoverPresentationController.sourceView = self.sleepBtn;
+        sheet.popoverPresentationController.sourceRect = self.sleepBtn.bounds;
+    }
+    [presenter presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)showVoiceDropdownTapped {
@@ -1772,15 +1825,16 @@
 
 - (void)syncBgThemeUI {
     if (!self.bgThemeBtn || !self.extraLabel || !self.extraSlider) return;
+    BOOL en = [self isEnglishUI];
     if (self.bgTheme > 0) {
         self.bgThemeBtn.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.42];
         [self.bgThemeBtn setTitle:[self bgThemeShortTitle:self.bgTheme] forState:UIControlStateNormal];
-        self.extraLabel.text = [NSString stringWithFormat:@"🎵 Nhạc: %d%%", (int)llroundf(self.rainVolume * 100.0f)];
+        self.extraLabel.text = [NSString stringWithFormat:(en ? @"🎵 Music: %d%%" : @"🎵 Nhạc: %d%%"), (int)llroundf(self.rainVolume * 100.0f)];
         self.extraSlider.value = MIN(120.0f, MAX(10.0f, self.rainVolume * 150.0f));
     } else {
         self.bgThemeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-        [self.bgThemeBtn setTitle:@"🎵 Nhạc ▾" forState:UIControlStateNormal];
-        self.extraLabel.text = [NSString stringWithFormat:@"📜 Cuộn: %dpx/s", (int)llroundf(self.scrollSpeed)];
+        [self.bgThemeBtn setTitle:(en ? @"🎵 Music" : @"🎵 Nhạc") forState:UIControlStateNormal];
+        self.extraLabel.text = [NSString stringWithFormat:(en ? @"📜 Scroll: %dpx/s" : @"📜 Cuộn: %dpx/s"), (int)llroundf(self.scrollSpeed)];
         self.extraSlider.value = self.scrollSpeed;
     }
 }
@@ -1903,15 +1957,7 @@
     }
 }
 
-- (void)toggleFallbackTapped {
-    self.fallbackToOfflineEnabled = !self.fallbackToOfflineEnabled;
-    [[NSUserDefaults standardUserDefaults] setBool:self.fallbackToOfflineEnabled forKey:@"VSToolsFallbackOffline"];
-    self.fallbackBtn.backgroundColor = self.fallbackToOfflineEnabled
-        ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.35]
-        : [UIColor colorWithWhite:1.0 alpha:0.10];
-    [self updateMiniPlayerUIWithState:(self.fallbackToOfflineEnabled ? @"Bật dự phòng iOS" : @"Tắt dự phòng (Chờ GG)")
-                             dotColor:(self.fallbackToOfflineEnabled ? [UIColor systemGreenColor] : [UIColor systemOrangeColor])];
-}
+
 
 - (void)stopAutoScroll {
     self.autoScrollEnabled = NO;
@@ -2035,12 +2081,13 @@
 - (void)showMenu {
     UIViewController *presenter = self.overlayWindow.rootViewController;
     if (!presenter) return;
+    BOOL en = [self isEnglishUI];
 
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"VietSource Tools"
-                                                                   message:@"Mini Player TTS & Tiện ích nhanh"
+                                                                   message:(en ? @"TTS Mini Player & Reader Utilities" : @"Mini Player TTS & Tiện ích nhanh")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
 
-    [sheet addAction:[UIAlertAction actionWithTitle:@"🔊 Đọc truyện chữ (Mở Mini Player)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔊 Read Page (Open TTS Mini Player)" : @"🔊 Đọc truyện chữ (Mở Mini Player)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self startTTSWithText:text debugInfo:debugInfo];
@@ -2049,51 +2096,70 @@
     }]];
 
     if (!self.miniPlayer.hidden) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"⏹ Đóng Mini Player TTS" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏹ Close TTS Mini Player" : @"⏹ Đóng Mini Player TTS") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [self stopAndHidePlayer];
         }]];
     }
 
-    NSString *netLabel = (self.netMode == 0) ? @"📡 Chế độ mạng: Chỉ Wi-Fi (4G → Offline)"
-                       : (self.netMode == 1) ? @"📡 Chế độ mạng: Luôn Online (Wi-Fi + 4G)"
-                                             : @"📡 Chế độ mạng: Chỉ Offline (0% Data / Ngủ)";
+    NSString *netLabel = en
+        ? ((self.netMode == 0) ? @"📡 Network: Wi-Fi Only (4G → Offline)" : (self.netMode == 1) ? @"📡 Network: Always Online (Wi-Fi + 4G)" : @"📡 Network: Offline Only")
+        : ((self.netMode == 0) ? @"📡 Chế độ mạng: Chỉ Wi-Fi (4G → Offline)" : (self.netMode == 1) ? @"📡 Chế độ mạng: Luôn Online (Wi-Fi + 4G)" : @"📡 Chế độ mạng: Chỉ Offline (0% Data / Ngủ)");
     [sheet addAction:[UIAlertAction actionWithTitle:netLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         self.netMode = (self.netMode + 1) % 3;
         [[NSUserDefaults standardUserDefaults] setInteger:self.netMode forKey:@"VSToolsNetMode"];
-        NSString *desc = (self.netMode == 0) ? @"Chỉ dùng giọng Online (Google) khi có Wi-Fi. Khi dùng 4G sẽ tự chuyển sang giọng iOS Offline."
-                       : (self.netMode == 1) ? @"Luôn dùng giọng Online (Google) trên cả Wi-Fi và 4G."
-                                             : @"Chỉ dùng giọng iOS Offline (0% Data, tiết kiệm pin khi ngủ).";
+        NSString *desc = en
+            ? ((self.netMode == 0) ? @"Use Online TTS on Wi-Fi only; auto switch to Offline on Cellular." : (self.netMode == 1) ? @"Use Online TTS on both Wi-Fi and Cellular." : @"Offline TTS only (0% Data).")
+            : ((self.netMode == 0) ? @"Chỉ dùng giọng Online (Google) khi có Wi-Fi. Khi dùng 4G sẽ tự chuyển sang giọng iOS Offline." : (self.netMode == 1) ? @"Luôn dùng giọng Online (Google) trên cả Wi-Fi và 4G." : @"Chỉ dùng giọng iOS Offline (0% Data, tiết kiệm pin khi ngủ).");
         [self showToast:desc];
     }]];
 
-    NSString *scrLabel = self.keepScreenOn ? @"☀️ Giữ sáng màn hình khi đọc: BẬT" : @"☀️ Giữ sáng màn hình khi đọc: TẮT";
+    NSString *fbLabel = en
+        ? (self.fallbackToOfflineEnabled ? @"🛡 Fallback to Offline on Error: ON" : @"🛡 Fallback to Offline on Error: OFF")
+        : (self.fallbackToOfflineEnabled ? @"🛡 Dự phòng giọng iOS khi lag: BẬT" : @"🛡 Dự phòng giọng iOS khi lag: TẮT");
+    [sheet addAction:[UIAlertAction actionWithTitle:fbLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        self.fallbackToOfflineEnabled = !self.fallbackToOfflineEnabled;
+        [[NSUserDefaults standardUserDefaults] setBool:self.fallbackToOfflineEnabled forKey:@"VSToolsFallbackOffline"];
+        [self showToast:(self.fallbackToOfflineEnabled
+            ? (en ? @"Fallback ON: switches to iOS voice when Google TTS fails." : @"Đã BẬT: tự chuyển sang giọng iOS nếu Google TTS lỗi mạng.")
+            : (en ? @"Fallback OFF: retries Google TTS instead of switching voice." : @"Đã TẮT: giữ nguyên giọng Google và tự thử lại khi mạng lag."))];
+    }]];
+
+    NSString *scrLabel = en
+        ? (self.keepScreenOn ? @"☀️ Keep Screen On while reading: ON" : @"☀️ Keep Screen On while reading: OFF")
+        : (self.keepScreenOn ? @"☀️ Giữ sáng màn hình khi đọc: BẬT" : @"☀️ Giữ sáng màn hình khi đọc: TẮT");
     [sheet addAction:[UIAlertAction actionWithTitle:scrLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         self.keepScreenOn = !self.keepScreenOn;
         [[NSUserDefaults standardUserDefaults] setBool:self.keepScreenOn forKey:@"VSToolsKeepScreenOn"];
         [UIApplication sharedApplication].idleTimerDisabled = (self.keepScreenOn && self.isPlaying && !self.isPaused);
-        [self showToast:(self.keepScreenOn ? @"Đã BẬT giữ sáng màn hình khi TTS đang đọc (tự tắt khi dừng hoặc hết giờ hẹn ⏱)." : @"Đã TẮT giữ sáng màn hình.")];
+        [self showToast:(self.keepScreenOn
+            ? (en ? @"Keep Screen On enabled while TTS is playing." : @"Đã BẬT giữ sáng màn hình khi TTS đang đọc (tự tắt khi dừng hoặc hết giờ hẹn ⏱).")
+            : (en ? @"Keep Screen On disabled." : @"Đã TẮT giữ sáng màn hình."))];
     }]];
 
-    NSString *hlLabel = self.highlightEnabled ? @"✨ Highlight câu đang đọc: BẬT" : @"✨ Highlight câu đang đọc: TẮT";
+    NSString *hlLabel = en
+        ? (self.highlightEnabled ? @"✨ Sentence Highlight: ON" : @"✨ Sentence Highlight: OFF")
+        : (self.highlightEnabled ? @"✨ Highlight câu đang đọc: BẬT" : @"✨ Highlight câu đang đọc: TẮT");
     [sheet addAction:[UIAlertAction actionWithTitle:hlLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         self.highlightEnabled = !self.highlightEnabled;
         [[NSUserDefaults standardUserDefaults] setBool:self.highlightEnabled forKey:@"VSToolsHighlightEnabled"];
         if (!self.highlightEnabled) [self clearHighlightInReader];
     }]];
 
-    [sheet addAction:[UIAlertAction actionWithTitle:@"🔄 Reload Extensions & App State (Giữ Cache)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self reloadCurrentScreenKeepingCache:^{
-            [self showToast:@"Đã kích hoạt lại Scene/Foreground Active (như lúc vừa mở app) để kiểm tra & cập nhật extension."];
-        }];
+    NSString *uiLangLabel = en ? @"🌍 UI Language: English (Switch to Tiếng Việt)" : @"🌍 Ngôn ngữ giao diện: Tiếng Việt (Đổi English)";
+    [sheet addAction:[UIAlertAction actionWithTitle:uiLangLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        self.uiLang = en ? @"vi" : @"en";
+        [[NSUserDefaults standardUserDefaults] setObject:self.uiLang forKey:@"VSToolsUILang"];
+        [self refreshUILanguageLabels];
+        [self showToast:([self isEnglishUI] ? @"UI language switched to English." : @"Đã chuyển giao diện sang Tiếng Việt.")];
     }]];
 
-    [sheet addAction:[UIAlertAction actionWithTitle:@"🗑 Xóa Cache (Khi lỗi ảnh/mạng)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🗑 Clear WebView/URL Cache" : @"🗑 Xóa Cache (Khi lỗi ảnh/mạng)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self flushCacheAndRefreshUI:^{
-            [self showToast:@"Đã xóa cache URLSession & WebView (giữ nguyên Cloudflare cookies)."];
+            [self showToast:(en ? @"Cleared URLSession & WebView cache." : @"Đã xóa cache URLSession & WebView (giữ nguyên Cloudflare cookies).")];
         }];
     }]];
 
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Ẩn nút nổi (Chạm 3 ngón để mở lại)" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Hide Floating Button (3-finger tap to restore)" : @"Ẩn nút nổi (Chạm 3 ngón để mở lại)") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
         self.floatingBtn.hidden = YES;
     }]];
 
