@@ -295,9 +295,12 @@
     [card addSubview:dot];
     self.statusDot = dot;
 
-    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(28, 9, w - 96, 18)];
+    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(26, 9, w - 94, 18)];
     st.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
     st.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    st.adjustsFontSizeToFitWidth = YES;
+    st.minimumScaleFactor = 0.68;
+    st.lineBreakMode = NSLineBreakByTruncatingTail;
     st.text = @"TTS Sẵn Sàng";
     [card addSubview:st];
     self.statusLabel = st;
@@ -900,18 +903,33 @@
     } completion:nil];
 }
 
+- (NSString *)shortVoiceDisplayName {
+    if ([self.selectedVoiceId isEqualToString:@"google_vi"]) return @"Google";
+    if ([self.selectedVoiceId isEqualToString:@"google_slow"]) return @"GG Nhẹ";
+    NSString *title = self.selectedVoiceTitle ?: @"TTS";
+    NSRange openParen = [title rangeOfString:@"("];
+    NSRange closeParen = [title rangeOfString:@")"];
+    if (openParen.location != NSNotFound && closeParen.location > openParen.location + 1) {
+        NSString *inner = [[title substringWithRange:NSMakeRange(openParen.location + 1, closeParen.location - openParen.location - 1)] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (inner.length > 0 && inner.length <= 14) return inner;
+    }
+    return title.length > 14 ? [[title substringToIndex:13] stringByAppendingString:@"…"] : title;
+}
+
+- (NSString *)formattedStatusTextWithState:(NSString *)stateText {
+    NSInteger idx = MIN(self.currentChunk + 1, (NSInteger)self.chunks.count);
+    NSTimeInterval totalSec = self.listenAccumulatedSec + (self.listenSessionStart ? [[NSDate date] timeIntervalSinceDate:self.listenSessionStart] : 0);
+    NSInteger totalInt = MAX(0, (NSInteger)totalSec);
+    NSInteger mins = totalInt / 60;
+    NSInteger secs = totalInt % 60;
+    NSString *vName = [self shortVoiceDisplayName];
+    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · 🎧%02ld:%02ld · %ldt",
+            stateText, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, self.pagesReadCount)];
+}
+
 - (void)updateMiniPlayerUIWithState:(NSString *)stateText dotColor:(UIColor *)dotColor {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSInteger idx = MIN(self.currentChunk + 1, (NSInteger)self.chunks.count);
-        NSTimeInterval totalSec = self.listenAccumulatedSec + (self.listenSessionStart ? [[NSDate date] timeIntervalSinceDate:self.listenSessionStart] : 0);
-        NSInteger totalInt = MAX(0, (NSInteger)totalSec);
-        NSInteger mins = totalInt / 60;
-        NSInteger secs = totalInt % 60;
-        NSString *vName = [self.selectedVoiceId isEqualToString:@"google_vi"] ? @"Google"
-                        : [self.selectedVoiceId isEqualToString:@"google_slow"] ? @"GG Nhẹ"
-                        : (self.selectedVoiceTitle ?: @"TTS");
-        self.statusLabel.text = [NSString stringWithFormat:@"%@ (%ld/%lu) · %@ · 🎧%02ld:%02ld · %ldt",
-                                 stateText, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, self.pagesReadCount)];
+        self.statusLabel.text = [self formattedStatusTextWithState:stateText];
         self.statusDot.backgroundColor = dotColor;
 
         if (!self.isPaused && self.isPlaying && !self.isInBackground) {
@@ -1445,16 +1463,8 @@
             return;
         }
         if (weakSelf.isInBackground) return;
-        NSTimeInterval totalSec = weakSelf.listenAccumulatedSec + (weakSelf.listenSessionStart ? [[NSDate date] timeIntervalSinceDate:weakSelf.listenSessionStart] : 0);
-        NSInteger totalInt = MAX(0, (NSInteger)totalSec);
-        NSInteger mins = totalInt / 60;
-        NSInteger secs = totalInt % 60;
-        NSInteger idx = MIN(weakSelf.currentChunk + 1, (NSInteger)weakSelf.chunks.count);
-        NSString *vName = [weakSelf.selectedVoiceId isEqualToString:@"google_vi"] ? @"Google"
-                        : [weakSelf.selectedVoiceId isEqualToString:@"google_slow"] ? @"GG Nhẹ"
-                        : (weakSelf.selectedVoiceTitle ?: @"TTS");
-        weakSelf.statusLabel.text = [NSString stringWithFormat:@"Đang đọc (%ld/%lu) · %@ · 🎧%02ld:%02ld · %ldt",
-                                     (long)idx, (unsigned long)weakSelf.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, weakSelf.pagesReadCount)];
+        NSString *state = [weakSelf.ttsLang isEqualToString:@"en"] ? @"Reading" : @"Đang đọc";
+        weakSelf.statusLabel.text = [weakSelf formattedStatusTextWithState:state];
     }];
 }
 
