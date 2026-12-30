@@ -755,17 +755,87 @@
     }];
 }
 
+- (NSString *)sentenceSnippetInText:(NSString *)text aroundOffset:(NSUInteger)offset {
+    if (text.length == 0) return nil;
+    NSUInteger pos = MIN(offset, text.length - 1);
+    NSUInteger start = 0;
+    for (NSInteger i = (NSInteger)pos - 1; i >= 0; i--) {
+        unichar ch = [text characterAtIndex:(NSUInteger)i];
+        if (ch == '\n') { start = (NSUInteger)i + 1; break; }
+        if ((ch == '.' || ch == '!' || ch == '?' || ch == ';') && (NSUInteger)(i + 1) < text.length) {
+            unichar nxt = [text characterAtIndex:(NSUInteger)(i + 1)];
+            if (nxt == ' ' || nxt == '\n' || nxt == '"' || nxt == '\'') {
+                start = (NSUInteger)i + 1;
+                break;
+            }
+        }
+    }
+    NSUInteger end = text.length;
+    for (NSUInteger i = pos; i < text.length; i++) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch == '\n') { end = i; break; }
+        if ((ch == '.' || ch == '!' || ch == '?' || ch == ';')) {
+            end = MIN(text.length, i + 1);
+            break;
+        }
+    }
+    if (end <= start) end = text.length;
+    NSString *sub = [[text substringWithRange:NSMakeRange(start, end - start)]
+                     stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return sub.length > 0 ? [self cleanTextForTTS:sub] : nil;
+}
+
 - (NSString *)tappedNativeTextAtPoint:(CGPoint)pt inView:(UIView *)root window:(UIWindow *)win {
+    CGPoint ptInScreen = [win convertPoint:pt toCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
     UIView *hit = [root hitTest:[root convertPoint:pt fromView:win] withEvent:nil];
     for (UIView *v = hit; v && v != root.superview; v = v.superview) {
-        if ([v isKindOfClass:[UILabel class]]) {
+        if ([v isKindOfClass:[UITextView class]]) {
+            UITextView *tv = (UITextView *)v;
+            NSString *t = tv.text ?: tv.attributedText.string;
+            if (t.length >= 2) {
+                UITextPosition *tp = [tv closestPositionToPoint:[tv convertPoint:pt fromView:win]];
+                NSUInteger off = tp ? (NSUInteger)MAX(0, [tv offsetFromPosition:tv.beginningOfDocument toPosition:tp]) : 0;
+                NSString *sent = [self sentenceSnippetInText:t aroundOffset:off];
+                if (sent.length >= 2) return sent;
+            }
+        } else if ([v isKindOfClass:[UILabel class]]) {
             NSString *t = [((UILabel *)v).text ?: ((UILabel *)v).attributedText.string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (t.length >= 12) return t;
-        } else if ([v isKindOfClass:[UITextView class]]) {
-            NSString *t = [((UITextView *)v).text ?: ((UITextView *)v).attributedText.string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (t.length >= 12) return t;
-        } else if (v.accessibilityLabel.length >= 12) {
-            return [v.accessibilityLabel stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length >= 2) {
+                CGPoint pLocal = [v convertPoint:pt fromView:win];
+                CGFloat ratio = (v.bounds.size.height > 1) ? fmax(0.0, fmin(1.0, pLocal.y / v.bounds.size.height)) : 0.0;
+                NSString *sent = [self sentenceSnippetInText:t aroundOffset:(NSUInteger)(ratio * t.length)];
+                if (sent.length >= 2) return sent;
+            }
+        } else if ([v.accessibilityElements isKindOfClass:[NSArray class]] && v.accessibilityElements.count > 0) {
+            id bestEl = nil;
+            CGFloat bestDist = CGFLOAT_MAX;
+            for (id el in v.accessibilityElements) {
+                if (![el respondsToSelector:@selector(accessibilityLabel)] || ![el respondsToSelector:@selector(accessibilityFrame)]) continue;
+                NSString *acc = [el accessibilityLabel];
+                if (acc.length < 2) continue;
+                CGRect fr = [el accessibilityFrame];
+                if (CGRectIsEmpty(fr)) continue;
+                if (CGRectContainsPoint(CGRectInset(fr, -8, -6), ptInScreen)) {
+                    bestEl = el;
+                    break;
+                }
+                CGFloat cy = CGRectGetMidY(fr);
+                CGFloat dist = fabs(ptInScreen.y - cy);
+                if (dist < bestDist) { bestDist = dist; bestEl = el; }
+            }
+            if (bestEl && (bestDist < 40.0 || CGRectContainsPoint(CGRectInset([bestEl accessibilityFrame], -8, -6), ptInScreen))) {
+                NSString *acc = [bestEl accessibilityLabel];
+                CGRect fr = [bestEl accessibilityFrame];
+                CGFloat ratio = (fr.size.height > 1) ? fmax(0.0, fmin(1.0, (ptInScreen.y - fr.origin.y) / fr.size.height)) : 0.0;
+                NSString *sent = [self sentenceSnippetInText:acc aroundOffset:(NSUInteger)(ratio * acc.length)];
+                if (sent.length >= 2) return sent;
+            }
+        } else if (v.accessibilityLabel.length >= 2) {
+            NSString *t = [v.accessibilityLabel stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            CGPoint pLocal = [v convertPoint:pt fromView:win];
+            CGFloat ratio = (v.bounds.size.height > 1) ? fmax(0.0, fmin(1.0, pLocal.y / v.bounds.size.height)) : 0.0;
+            NSString *sent = [self sentenceSnippetInText:t aroundOffset:(NSUInteger)(ratio * t.length)];
+            if (sent.length >= 2) return sent;
         }
     }
     return nil;
@@ -793,6 +863,11 @@
         CGPoint ptInWV = [hitWV convertPoint:ptInWin fromView:appWin];
         NSString *js = [NSString stringWithFormat:
                         @"(function(){var r=document.caretRangeFromPoint?document.caretRangeFromPoint(%f,%f):null;"
+                        "if(r&&r.startContainer&&r.startContainer.nodeType===3){"
+                        "var t=r.startContainer.nodeValue||'',off=r.startOffset||0,s=0,e=t.length;"
+                        "for(var i=off-1;i>=0;i--){var c=t[i];if(c==='\\n'||((c==='.'||c==='!'||c==='?'||c===';')&&i+1<t.length&&(t[i+1]===' '||t[i+1]==='\\n'))){s=i+1;break;}}"
+                        "for(var j=off;j<t.length;j++){var c=t[j];if(c==='\\n'){e=j;break;}if(c==='.'||c==='!'||c==='?'||c===';'){e=j+1;break;}}"
+                        "var out=t.slice(s,e).trim();if(out.length>=2)return out;}"
                         "var n=r?r.startContainer:document.elementFromPoint(%f,%f);"
                         "while(n&&n.nodeType!==1)n=n.parentElement;"
                         "return n?(n.innerText||n.textContent||''):'';})()",
@@ -832,12 +907,23 @@
     if (self.chunks.count == 0) return;
 
     NSInteger startIdx = 0;
-    if (snippet.length >= 10) {
-        NSString *needle = [snippet substringToIndex:MIN((NSUInteger)24, snippet.length)];
+    if (snippet.length >= 2) {
+        NSString *needle = [snippet substringToIndex:MIN((NSUInteger)28, snippet.length)];
+        BOOL matched = NO;
         for (NSInteger i = 0; i < (NSInteger)self.chunks.count; i++) {
-            if ([self.chunks[i] containsString:needle] || [snippet containsString:self.chunks[i]]) {
+            if ([self.chunks[i] rangeOfString:snippet options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 startIdx = i;
+                matched = YES;
                 break;
+            }
+        }
+        if (!matched) {
+            for (NSInteger i = 0; i < (NSInteger)self.chunks.count; i++) {
+                if ([self.chunks[i] rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [snippet rangeOfString:self.chunks[i] options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                    startIdx = i;
+                    break;
+                }
             }
         }
     } else if (self.lastSpokenTail.count > 0) {
