@@ -497,11 +497,25 @@
 - (void)bringToFrontIfNeeded {
     if (!self.overlayWindow) return;
     UIWindowScene *ws = [self activeWindowScene];
-    if (ws && self.overlayWindow.windowScene != ws) {
-        self.overlayWindow.windowScene = ws;
+    if (ws) {
+        if (self.overlayWindow.windowScene != ws) {
+            self.overlayWindow.windowScene = ws;
+        }
+        CGRect b = ws.coordinateSpace.bounds;
+        if (!CGRectIsEmpty(b) && !CGRectEqualToRect(self.overlayWindow.frame, b)) {
+            self.overlayWindow.frame = b;
+        }
     }
-    self.overlayWindow.windowLevel = UIWindowLevelAlert + 100;
+    self.overlayWindow.windowLevel = UIWindowLevelAlert + 500;
     self.overlayWindow.hidden = NO;
+    if (self.floatingBtn && self.floatingBtn.superview) {
+        UIView *sv = self.floatingBtn.superview;
+        [sv bringSubviewToFront:self.floatingBtn];
+        CGPoint c = self.floatingBtn.center;
+        c.x = MIN(MAX(26, c.x), MAX(26, sv.bounds.size.width - 26));
+        c.y = MIN(MAX(60, c.y), MAX(60, sv.bounds.size.height - 60));
+        self.floatingBtn.center = c;
+    }
     [self attachToggleGestureToAppWindows];
 }
 
@@ -2573,9 +2587,11 @@
         }];
     }]];
 
-    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Hide Floating Button (3-finger tap to restore)" : @"Ẩn nút nổi (Chạm 3 ngón để mở lại)") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"👁 Hide VS Button (3-finger tap to restore)" : @"👁 Ẩn nút VS (Chạm 3 ngón để mở lại)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         self.floatingBtn.hidden = YES;
     }]];
+
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Close" : @"Đóng") style:UIAlertActionStyleCancel handler:nil]];
 
     if (sheet.popoverPresentationController && self.floatingBtn) {
         sheet.popoverPresentationController.sourceView = self.floatingBtn;
