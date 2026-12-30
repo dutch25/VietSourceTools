@@ -567,7 +567,7 @@
         stats[@"tv"] = @([stats[@"tv"] integerValue] + 1);
         UITextView *tv = (UITextView *)view;
         NSString *t = (tv.text.length > 0 ? tv.text : tv.attributedText.string);
-        [self appendCandidateText:t minLen:12 toChunks:chunks seen:seen];
+        [self appendCandidateText:t minLen:2 toChunks:chunks seen:seen];
     } else if ([view isKindOfClass:[UILabel class]]) {
         stats[@"lbl"] = @([stats[@"lbl"] integerValue] + 1);
         UILabel *lbl = (UILabel *)view;
@@ -577,7 +577,7 @@
         NSString *acc = view.accessibilityLabel;
         if (acc.length > 0) {
             stats[@"acc"] = @([stats[@"acc"] integerValue] + 1);
-            [self appendCandidateText:acc minLen:18 toChunks:chunks seen:seen];
+            [self appendCandidateText:acc minLen:4 toChunks:chunks seen:seen];
         }
         NSArray *elems = view.accessibilityElements;
         if ([elems isKindOfClass:[NSArray class]]) {
@@ -586,7 +586,7 @@
                     NSString *elAcc = [el accessibilityLabel];
                     if (elAcc.length > 0) {
                         stats[@"acc"] = @([stats[@"acc"] integerValue] + 1);
-                        [self appendCandidateText:elAcc minLen:18 toChunks:chunks seen:seen];
+                        [self appendCandidateText:elAcc minLen:2 toChunks:chunks seen:seen];
                     }
                 }
             }
@@ -683,37 +683,53 @@
 - (void)buildChunksFromText:(NSString *)cleaned {
     [self.chunks removeAllObjects];
     [self.audioCache removeAllObjects];
-    [self.visitedPageSignatures removeAllObjects];
-    [self.listenUiTimer invalidate];
-    self.listenUiTimer = nil;
-    self.listenSessionStart = nil;
-    self.listenAccumulatedSec = 0;
-    self.pagesReadCount = 0;
 
-    NSUInteger maxLen = ([self.selectedVoiceId hasPrefix:@"google_"]) ? 170 : 520;
+    NSUInteger maxLen = ([self.selectedVoiceId hasPrefix:@"google_"]) ? 155 : 220;
     NSArray<NSString *> *lines = [cleaned componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
     for (NSString *rawLine in lines) {
         NSString *line = [self cleanTextForTTS:rawLine];
         if (line.length == 0) continue;
 
-        if (line.length <= maxLen) {
-            [self.chunks addObject:line];
-            continue;
+        // Split paragraph into individual sentences for accurate sentence-by-sentence highlight & smooth TTS
+        NSMutableArray<NSString *> *sentences = [NSMutableArray array];
+        NSUInteger start = 0;
+        for (NSUInteger i = 0; i < line.length; i++) {
+            unichar ch = [line characterAtIndex:i];
+            BOOL isEndPunct = (ch == '.' || ch == '!' || ch == '?' || ch == ';');
+            if (isEndPunct && i + 1 < line.length) {
+                unichar next = [line characterAtIndex:(i + 1)];
+                if (next == ' ' || next == '"' || next == '\'') {
+                    NSUInteger endIdx = (next == '"' || next == '\'') ? i + 2 : i + 1;
+                    NSString *sent = [[line substringWithRange:NSMakeRange(start, endIdx - start)]
+                                      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                    if (sent.length > 0) [sentences addObject:sent];
+                    start = endIdx;
+                }
+            }
+        }
+        if (start < line.length) {
+            NSString *tail = [[line substringFromIndex:start] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (tail.length > 0) [sentences addObject:tail];
         }
 
-        // Split long paragraphs at word boundaries <= maxLen
-        NSArray<NSString *> *words = [line componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        NSMutableString *buf = [NSMutableString string];
-        for (NSString *w in words) {
-            if (w.length == 0) continue;
-            if (buf.length + w.length + 1 > maxLen && buf.length > 0) {
-                [self.chunks addObject:[buf copy]];
-                [buf setString:@""];
+        for (NSString *sent in sentences) {
+            if (sent.length <= maxLen) {
+                [self.chunks addObject:sent];
+                continue;
             }
-            if (buf.length > 0) [buf appendString:@" "];
-            [buf appendString:w];
+            NSArray<NSString *> *words = [sent componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSMutableString *buf = [NSMutableString string];
+            for (NSString *w in words) {
+                if (w.length == 0) continue;
+                if (buf.length + w.length + 1 > maxLen && buf.length > 0) {
+                    [self.chunks addObject:[buf copy]];
+                    [buf setString:@""];
+                }
+                if (buf.length > 0) [buf appendString:@" "];
+                [buf appendString:w];
+            }
+            if (buf.length > 0) [self.chunks addObject:[buf copy]];
         }
-        if (buf.length > 0) [self.chunks addObject:[buf copy]];
     }
 }
 
@@ -1624,12 +1640,25 @@
             for (id el in elems) {
                 if ([el respondsToSelector:@selector(accessibilityLabel)] && [el respondsToSelector:@selector(accessibilityFrame)]) {
                     NSString *acc = [el accessibilityLabel];
-                    if (acc.length >= 8 && ([acc rangeOfString:n1 options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                                            (n2.length >= 8 && [acc rangeOfString:n2 options:NSCaseInsensitiveSearch].location != NSNotFound))) {
-                        CGRect accFrame = [el accessibilityFrame];
-                        if (!CGRectIsEmpty(accFrame)) {
-                            if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
-                            return [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
+                    if (acc.length >= 2) {
+                        NSRange hit = [acc rangeOfString:n1 options:NSCaseInsensitiveSearch];
+                        if (hit.location == NSNotFound && n2.length >= 6) {
+                            hit = [acc rangeOfString:n2 options:NSCaseInsensitiveSearch];
+                        }
+                        if (hit.location != NSNotFound) {
+                            CGRect accFrame = [el accessibilityFrame];
+                            if (!CGRectIsEmpty(accFrame)) {
+                                if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
+                                CGRect ovRect = [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
+                                if (acc.length > n1.length + 12 && ovRect.size.height > 32.0) {
+                                    CGFloat startRatio = (CGFloat)hit.location / (CGFloat)acc.length;
+                                    CGFloat spanRatio = (CGFloat)MAX(n1.length, (NSUInteger)24) / (CGFloat)acc.length;
+                                    CGFloat sliceH = fmax(22.0, fmin(ovRect.size.height - ovRect.size.height * startRatio, ovRect.size.height * spanRatio + 10.0));
+                                    ovRect.origin.y += ovRect.size.height * startRatio;
+                                    ovRect.size.height = sliceH;
+                                }
+                                return ovRect;
+                            }
                         }
                     }
                 }
