@@ -1633,7 +1633,19 @@
     return nil;
 }
 
-- (CGRect)findHighlightRectInView:(UIView *)view window:(UIWindow *)win n1:(NSString *)n1 n2:(NSString *)n2 hostView:(UIView * __autoreleasing *)outHost {
+- (CGRect)sliceRect:(CGRect)rect forMatchRange:(NSRange)hit inTotalLength:(NSUInteger)totalLen chunkLength:(NSUInteger)chunkLen {
+    if (totalLen <= chunkLen + 8 || rect.size.height <= 26.0) return rect;
+    NSUInteger effectiveLen = MIN(chunkLen, totalLen - hit.location);
+    CGFloat startRatio = (CGFloat)hit.location / (CGFloat)totalLen;
+    CGFloat spanRatio = (CGFloat)MAX(effectiveLen, (NSUInteger)12) / (CGFloat)totalLen;
+    CGFloat yOff = rect.size.height * startRatio;
+    CGFloat sliceH = fmax(20.0, fmin(rect.size.height - yOff, rect.size.height * spanRatio + 8.0));
+    rect.origin.y += yOff;
+    rect.size.height = sliceH;
+    return rect;
+}
+
+- (CGRect)findHighlightRectInView:(UIView *)view window:(UIWindow *)win fullChunk:(NSString *)chunk n1:(NSString *)n1 n2:(NSString *)n2 hostView:(UIView * __autoreleasing *)outHost {
     if (view.hidden || view.alpha < 0.01) return CGRectZero;
     if ([view isKindOfClass:[UITabBar class]] ||
         [view isKindOfClass:[UINavigationBar class]] ||
@@ -1644,28 +1656,45 @@
 
     if ([view isKindOfClass:[UILabel class]]) {
         NSString *t = ((UILabel *)view).text ?: ((UILabel *)view).attributedText.string;
-        if (t.length >= 8 && ([t rangeOfString:n1 options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                              (n2.length >= 8 && [t rangeOfString:n2 options:NSCaseInsensitiveSearch].location != NSNotFound))) {
-            if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
-            return [view convertRect:view.bounds toView:self.overlayWindow];
+        if (t.length >= 2) {
+            NSRange hit = [t rangeOfString:chunk options:NSCaseInsensitiveSearch];
+            if (hit.location == NSNotFound && n1.length >= 2) hit = [t rangeOfString:n1 options:NSCaseInsensitiveSearch];
+            if (hit.location == NSNotFound && n2.length >= 6) hit = [t rangeOfString:n2 options:NSCaseInsensitiveSearch];
+            if (hit.location != NSNotFound) {
+                if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
+                CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
+                return [self sliceRect:r forMatchRange:hit inTotalLength:t.length chunkLength:chunk.length];
+            }
         }
     } else if ([view isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)view;
         NSString *t = tv.text ?: tv.attributedText.string;
-        NSRange hit = [t rangeOfString:n1 options:NSCaseInsensitiveSearch];
-        if (hit.location == NSNotFound && n2.length >= 8) hit = [t rangeOfString:n2 options:NSCaseInsensitiveSearch];
+        NSRange hit = [t rangeOfString:chunk options:NSCaseInsensitiveSearch];
+        if (hit.location == NSNotFound && n1.length >= 2) hit = [t rangeOfString:n1 options:NSCaseInsensitiveSearch];
+        if (hit.location == NSNotFound && n2.length >= 6) hit = [t rangeOfString:n2 options:NSCaseInsensitiveSearch];
         if (hit.location != NSNotFound) {
             if (outHost) *outHost = [self enclosingScrollViewForView:tv] ?: tv;
+            NSUInteger len = (hit.length >= chunk.length) ? hit.length : MIN(chunk.length, t.length - hit.location);
             UITextPosition *p1 = [tv positionFromPosition:tv.beginningOfDocument offset:hit.location];
-            UITextPosition *p2 = [tv positionFromPosition:p1 offset:hit.length];
+            UITextPosition *p2 = [tv positionFromPosition:p1 offset:len];
             if (p1 && p2) {
                 UITextRange *tr = [tv textRangeFromPosition:p1 toPosition:p2];
-                CGRect r = [tv firstRectForRange:tr];
-                if (!CGRectIsEmpty(r) && !CGRectIsNull(r)) {
-                    return [tv convertRect:r toView:self.overlayWindow];
+                NSArray<UITextSelectionRect *> *sels = [tv selectionRectsForRange:tr];
+                CGRect unionRect = CGRectNull;
+                for (UITextSelectionRect *sr in sels) {
+                    if (!CGRectIsEmpty(sr.rect) && sr.rect.size.width > 1 && sr.rect.size.height > 1) {
+                        unionRect = CGRectIsNull(unionRect) ? sr.rect : CGRectUnion(unionRect, sr.rect);
+                    }
+                }
+                if (CGRectIsNull(unionRect) || CGRectIsEmpty(unionRect)) {
+                    unionRect = [tv firstRectForRange:tr];
+                }
+                if (!CGRectIsEmpty(unionRect) && !CGRectIsNull(unionRect)) {
+                    return [tv convertRect:unionRect toView:self.overlayWindow];
                 }
             }
-            return [tv convertRect:tv.bounds toView:self.overlayWindow];
+            CGRect r = [tv convertRect:tv.bounds toView:self.overlayWindow];
+            return [self sliceRect:r forMatchRange:hit inTotalLength:t.length chunkLength:chunk.length];
         }
     } else {
         NSArray *elems = view.accessibilityElements;
@@ -1674,23 +1703,15 @@
                 if ([el respondsToSelector:@selector(accessibilityLabel)] && [el respondsToSelector:@selector(accessibilityFrame)]) {
                     NSString *acc = [el accessibilityLabel];
                     if (acc.length >= 2) {
-                        NSRange hit = [acc rangeOfString:n1 options:NSCaseInsensitiveSearch];
-                        if (hit.location == NSNotFound && n2.length >= 6) {
-                            hit = [acc rangeOfString:n2 options:NSCaseInsensitiveSearch];
-                        }
+                        NSRange hit = [acc rangeOfString:chunk options:NSCaseInsensitiveSearch];
+                        if (hit.location == NSNotFound && n1.length >= 2) hit = [acc rangeOfString:n1 options:NSCaseInsensitiveSearch];
+                        if (hit.location == NSNotFound && n2.length >= 6) hit = [acc rangeOfString:n2 options:NSCaseInsensitiveSearch];
                         if (hit.location != NSNotFound) {
                             CGRect accFrame = [el accessibilityFrame];
                             if (!CGRectIsEmpty(accFrame)) {
                                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
                                 CGRect ovRect = [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
-                                if (acc.length > n1.length + 12 && ovRect.size.height > 32.0) {
-                                    CGFloat startRatio = (CGFloat)hit.location / (CGFloat)acc.length;
-                                    CGFloat spanRatio = (CGFloat)MAX(n1.length, (NSUInteger)24) / (CGFloat)acc.length;
-                                    CGFloat sliceH = fmax(22.0, fmin(ovRect.size.height - ovRect.size.height * startRatio, ovRect.size.height * spanRatio + 10.0));
-                                    ovRect.origin.y += ovRect.size.height * startRatio;
-                                    ovRect.size.height = sliceH;
-                                }
-                                return ovRect;
+                                return [self sliceRect:ovRect forMatchRange:hit inTotalLength:acc.length chunkLength:chunk.length];
                             }
                         }
                     }
@@ -1698,22 +1719,27 @@
             }
         }
         NSString *acc = view.accessibilityLabel;
-        if (acc.length >= 8 && ([acc rangeOfString:n1 options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                                (n2.length >= 8 && [acc rangeOfString:n2 options:NSCaseInsensitiveSearch].location != NSNotFound))) {
-            if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
-            return [view convertRect:view.bounds toView:self.overlayWindow];
+        if (acc.length >= 2) {
+            NSRange hit = [acc rangeOfString:chunk options:NSCaseInsensitiveSearch];
+            if (hit.location == NSNotFound && n1.length >= 2) hit = [acc rangeOfString:n1 options:NSCaseInsensitiveSearch];
+            if (hit.location == NSNotFound && n2.length >= 6) hit = [acc rangeOfString:n2 options:NSCaseInsensitiveSearch];
+            if (hit.location != NSNotFound) {
+                if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
+                CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
+                return [self sliceRect:r forMatchRange:hit inTotalLength:acc.length chunkLength:chunk.length];
+            }
         }
     }
 
     for (UIView *sub in view.subviews) {
-        CGRect r = [self findHighlightRectInView:sub window:win n1:n1 n2:n2 hostView:outHost];
+        CGRect r = [self findHighlightRectInView:sub window:win fullChunk:chunk n1:n1 n2:n2 hostView:outHost];
         if (!CGRectIsEmpty(r)) return r;
     }
     return CGRectZero;
 }
 
 - (void)highlightChunkInReader:(NSString *)chunkText {
-    if (!self.highlightEnabled || self.isInBackground || chunkText.length < 8) return;
+    if (!self.highlightEnabled || self.isInBackground || chunkText.length < 2) return;
     UIWindow *appWin = [self appContentWindow];
     if (!appWin) return;
     UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
@@ -1723,7 +1749,7 @@
     NSString *n2 = (chunkText.length > 22) ? [chunkText substringWithRange:NSMakeRange(6, MIN((NSUInteger)16, chunkText.length - 6))] : n1;
 
     UIView *hostView = nil;
-    CGRect targetRect = [self findHighlightRectInView:root window:appWin n1:n1 n2:n2 hostView:&hostView];
+    CGRect targetRect = [self findHighlightRectInView:root window:appWin fullChunk:chunkText n1:n1 n2:n2 hostView:&hostView];
     if (!CGRectIsEmpty(targetRect) && targetRect.size.height > 4 && targetRect.size.height < self.overlayWindow.bounds.size.height * 0.7) {
         UIView *dest = hostView ?: self.overlayWindow.rootViewController.view;
         CGRect rectInDest = (dest == self.overlayWindow.rootViewController.view)
@@ -1747,26 +1773,28 @@
     [self findWebViewsInView:root out:wvs];
     if (wvs.count == 0) return;
 
-    NSString *needle = [[chunkText substringToIndex:MIN((NSUInteger)28, chunkText.length)]
+    NSString *needle = [[chunkText substringToIndex:MIN((NSUInteger)48, chunkText.length)]
                         stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
     needle = [needle stringByReplacingOccurrencesOfString:@"'" withString:@"\\'"];
     needle = [needle stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    NSInteger sentLen = (NSInteger)chunkText.length;
 
     NSString *js = [NSString stringWithFormat:
         @"(function(){try{"
         "var old=document.querySelectorAll('.vs-tts-hl');"
-        "for(var i=0;i<old.length;i++){old[i].style.background='';old[i].classList.remove('vs-tts-hl');}"
+        "for(var i=0;i<old.length;i++){var p=old[i].parentNode;if(p){p.replaceChild(document.createTextNode(old[i].textContent),old[i]);p.normalize();}}"
         "var n='%@';if(!n)return;"
-        "var ps=document.querySelectorAll('p,div,span');"
-        "for(var i=0;i<ps.length;i++){"
-        "var el=ps[i];if(el.children.length>2)continue;"
-        "var t=(el.innerText||'').trim();"
-        "if(t.indexOf(n)!==-1){"
-        "el.classList.add('vs-tts-hl');"
-        "el.style.background='rgba(255,59,48,0.24)';"
-        "el.style.borderRadius='4px';"
-        "el.scrollIntoView({behavior:'smooth',block:'center'});"
-        "break;}}}catch(e){}})()", needle];
+        "var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null,false);"
+        "var node;while((node=w.nextNode())){"
+        "var t=node.nodeValue||'';var idx=t.indexOf(n);"
+        "if(idx!==-1){"
+        "var r=document.createRange();"
+        "r.setStart(node,idx);r.setEnd(node,Math.min(t.length,idx+%ld));"
+        "var sp=document.createElement('span');sp.className='vs-tts-hl';"
+        "sp.style.background='rgba(255,59,48,0.28)';sp.style.borderRadius='4px';"
+        "r.surroundContents(sp);"
+        "sp.scrollIntoView({behavior:'smooth',block:'center'});"
+        "break;}}}catch(e){}})()", needle, (long)sentLen];
     WKWebView *bestWV = nil;
     CGFloat bestArea = 0;
     for (WKWebView *wv in wvs) {
