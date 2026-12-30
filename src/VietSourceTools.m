@@ -34,6 +34,12 @@
 // Mini Player UI
 @property (nonatomic, strong) UIView *miniPlayer;
 @property (nonatomic, strong) UIView *readerHighlightView;
+@property (nonatomic, strong) NSMutableArray<UIView *> *highlightPillViews;
+@property (nonatomic, strong) NSMutableArray<UIView *> *highlightProgressViews;
+@property (nonatomic, strong) NSArray<NSValue *> *highlightLineRects;
+@property (nonatomic, strong) NSTimer *highlightSweepTimer;
+@property (nonatomic, strong) NSDate *chunkSpeakStartTime;
+@property (nonatomic, assign) NSTimeInterval chunkEstimatedDuration;
 @property (nonatomic, strong) UIView *statusDot;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *snippetLabel;
@@ -253,14 +259,14 @@
     ov.miniPlayer = self.miniPlayer;
 
     UIView *hl = [[UIView alloc] initWithFrame:CGRectZero];
-    hl.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.20];
-    hl.layer.cornerRadius = 6.0;
-    hl.layer.borderColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.40].CGColor;
-    hl.layer.borderWidth = 1.0;
+    hl.backgroundColor = [UIColor clearColor];
+    hl.clipsToBounds = NO;
     hl.userInteractionEnabled = NO;
     hl.hidden = YES;
     [rootVC.view insertSubview:hl belowSubview:self.miniPlayer];
     self.readerHighlightView = hl;
+    self.highlightPillViews = [NSMutableArray array];
+    self.highlightProgressViews = [NSMutableArray array];
 
     self.overlayWindow = ov;
     self.floatingBtn = btn;
@@ -1719,26 +1725,51 @@
     return nil;
 }
 
-- (CGRect)sliceRect:(CGRect)rect forMatchRange:(NSRange)hit inTotalLength:(NSUInteger)totalLen chunkLength:(NSUInteger)chunkLen {
-    if (totalLen <= chunkLen + 8 || rect.size.height <= 26.0) return rect;
-    NSUInteger effectiveLen = MIN(chunkLen, totalLen - hit.location);
-    CGFloat startRatio = (CGFloat)hit.location / (CGFloat)totalLen;
-    CGFloat spanRatio = (CGFloat)MAX(effectiveLen, (NSUInteger)12) / (CGFloat)totalLen;
-    CGFloat yOff = rect.size.height * startRatio;
-    CGFloat sliceH = fmax(20.0, fmin(rect.size.height - yOff, rect.size.height * spanRatio + 8.0));
-    rect.origin.y += yOff;
-    rect.size.height = sliceH;
-    return rect;
+- (NSArray<NSValue *> *)lineRectsForRect:(CGRect)rect matchRange:(NSRange)hit inText:(NSString *)fullText chunkLength:(NSUInteger)chunkLen {
+    if (CGRectIsEmpty(rect) || fullText.length == 0) return @[];
+    NSUInteger effectiveLen = MIN(MAX(chunkLen, hit.length), fullText.length - hit.location);
+    if (effectiveLen == 0) return @[];
+
+    // Single-line or very short block: trim horizontally by character range
+    NSInteger numLines = MAX(1, (NSInteger)llround(rect.size.height / 24.0));
+    if (numLines == 1 || rect.size.height <= 30.0) {
+        CGFloat x0 = rect.origin.x + rect.size.width * ((CGFloat)hit.location / (CGFloat)fullText.length);
+        CGFloat x1 = rect.origin.x + rect.size.width * ((CGFloat)(hit.location + effectiveLen) / (CGFloat)fullText.length);
+        x0 = fmax(rect.origin.x, x0);
+        x1 = fmin(rect.origin.x + rect.size.width, fmax(x0 + 18.0, x1));
+        return @[[NSValue valueWithCGRect:CGRectMake(x0, rect.origin.y, x1 - x0, rect.size.height)]];
+    }
+
+    CGFloat lineH = rect.size.height / (CGFloat)numLines;
+    CGFloat charsPerLine = fmax(12.0, (CGFloat)fullText.length / (CGFloat)numLines);
+    NSInteger startLine = MAX(0, MIN(numLines - 1, (NSInteger)floor((CGFloat)hit.location / charsPerLine)));
+    NSInteger endLine = MAX(startLine, MIN(numLines - 1, (NSInteger)floor((CGFloat)(hit.location + effectiveLen - 1) / charsPerLine)));
+
+    NSMutableArray<NSValue *> *out = [NSMutableArray array];
+    for (NSInteger li = startLine; li <= endLine; li++) {
+        CGFloat lineStartChar = (CGFloat)li * charsPerLine;
+        CGFloat lineEndChar = lineStartChar + charsPerLine;
+        CGFloat c0 = (li == startLine) ? fmax(lineStartChar, (CGFloat)hit.location) : lineStartChar;
+        CGFloat c1 = (li == endLine) ? fmin(lineEndChar, (CGFloat)(hit.location + effectiveLen)) : lineEndChar;
+        CGFloat f0 = fmax(0.0, fmin(1.0, (c0 - lineStartChar) / charsPerLine));
+        CGFloat f1 = fmax(f0, fmin(1.0, (c1 - lineStartChar) / charsPerLine));
+        CGFloat x0 = rect.origin.x + rect.size.width * f0;
+        CGFloat x1 = rect.origin.x + rect.size.width * f1;
+        if (x1 - x0 < 16.0) x1 = fmin(rect.origin.x + rect.size.width, x0 + 16.0);
+        CGFloat y = rect.origin.y + (CGFloat)li * lineH + 1.0;
+        [out addObject:[NSValue valueWithCGRect:CGRectMake(x0, y, x1 - x0, fmax(16.0, lineH - 2.0))]];
+    }
+    return out;
 }
 
-- (CGRect)findHighlightRectInView:(UIView *)view window:(UIWindow *)win fullChunk:(NSString *)chunk n1:(NSString *)n1 n2:(NSString *)n2 hostView:(UIView * __autoreleasing *)outHost {
-    if (view.hidden || view.alpha < 0.01) return CGRectZero;
+- (NSArray<NSValue *> *)findHighlightLineRectsInView:(UIView *)view window:(UIWindow *)win fullChunk:(NSString *)chunk n1:(NSString *)n1 n2:(NSString *)n2 hostView:(UIView * __autoreleasing *)outHost {
+    if (view.hidden || view.alpha < 0.01) return @[];
     if ([view isKindOfClass:[UITabBar class]] ||
         [view isKindOfClass:[UINavigationBar class]] ||
-        [view isKindOfClass:[UIVisualEffectView class]]) return CGRectZero;
+        [view isKindOfClass:[UIVisualEffectView class]]) return @[];
 
     CGRect screenRect = [view convertRect:view.bounds toView:win];
-    if (!CGRectIsEmpty(screenRect) && !CGRectIntersectsRect(screenRect, win.bounds)) return CGRectZero;
+    if (!CGRectIsEmpty(screenRect) && !CGRectIntersectsRect(screenRect, win.bounds)) return @[];
 
     if ([view isKindOfClass:[UILabel class]]) {
         NSString *t = ((UILabel *)view).text ?: ((UILabel *)view).attributedText.string;
@@ -1749,7 +1780,7 @@
             if (hit.location != NSNotFound) {
                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self sliceRect:r forMatchRange:hit inTotalLength:t.length chunkLength:chunk.length];
+                return [self lineRectsForRect:r matchRange:hit inText:t chunkLength:chunk.length];
             }
         }
     } else if ([view isKindOfClass:[UITextView class]]) {
@@ -1766,21 +1797,21 @@
             if (p1 && p2) {
                 UITextRange *tr = [tv textRangeFromPosition:p1 toPosition:p2];
                 NSArray<UITextSelectionRect *> *sels = [tv selectionRectsForRange:tr];
-                CGRect unionRect = CGRectNull;
+                NSMutableArray<NSValue *> *lines = [NSMutableArray array];
                 for (UITextSelectionRect *sr in sels) {
-                    if (!CGRectIsEmpty(sr.rect) && sr.rect.size.width > 1 && sr.rect.size.height > 1) {
-                        unionRect = CGRectIsNull(unionRect) ? sr.rect : CGRectUnion(unionRect, sr.rect);
+                    if (!CGRectIsEmpty(sr.rect) && sr.rect.size.width > 2 && sr.rect.size.height > 2) {
+                        CGRect conv = [tv convertRect:sr.rect toView:self.overlayWindow];
+                        [lines addObject:[NSValue valueWithCGRect:conv]];
                     }
                 }
-                if (CGRectIsNull(unionRect) || CGRectIsEmpty(unionRect)) {
-                    unionRect = [tv firstRectForRange:tr];
-                }
-                if (!CGRectIsEmpty(unionRect) && !CGRectIsNull(unionRect)) {
-                    return [tv convertRect:unionRect toView:self.overlayWindow];
+                if (lines.count > 0) return lines;
+                CGRect r1 = [tv firstRectForRange:tr];
+                if (!CGRectIsEmpty(r1) && !CGRectIsNull(r1)) {
+                    return @[[NSValue valueWithCGRect:[tv convertRect:r1 toView:self.overlayWindow]]];
                 }
             }
             CGRect r = [tv convertRect:tv.bounds toView:self.overlayWindow];
-            return [self sliceRect:r forMatchRange:hit inTotalLength:t.length chunkLength:chunk.length];
+            return [self lineRectsForRect:r matchRange:hit inText:t chunkLength:chunk.length];
         }
     } else {
         NSArray *elems = view.accessibilityElements;
@@ -1797,7 +1828,7 @@
                             if (!CGRectIsEmpty(accFrame)) {
                                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: view;
                                 CGRect ovRect = [self.overlayWindow convertRect:accFrame fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
-                                return [self sliceRect:ovRect forMatchRange:hit inTotalLength:acc.length chunkLength:chunk.length];
+                                return [self lineRectsForRect:ovRect matchRange:hit inText:acc chunkLength:chunk.length];
                             }
                         }
                     }
@@ -1812,16 +1843,46 @@
             if (hit.location != NSNotFound) {
                 if (outHost) *outHost = [self enclosingScrollViewForView:view] ?: self.overlayWindow.rootViewController.view;
                 CGRect r = [view convertRect:view.bounds toView:self.overlayWindow];
-                return [self sliceRect:r forMatchRange:hit inTotalLength:acc.length chunkLength:chunk.length];
+                return [self lineRectsForRect:r matchRange:hit inText:acc chunkLength:chunk.length];
             }
         }
     }
 
     for (UIView *sub in view.subviews) {
-        CGRect r = [self findHighlightRectInView:sub window:win fullChunk:chunk n1:n1 n2:n2 hostView:outHost];
-        if (!CGRectIsEmpty(r)) return r;
+        NSArray<NSValue *> *lines = [self findHighlightLineRectsInView:sub window:win fullChunk:chunk n1:n1 n2:n2 hostView:outHost];
+        if (lines.count > 0) return lines;
     }
-    return CGRectZero;
+    return @[];
+}
+
+- (void)updateHighlightSweepProgress {
+    if (!self.highlightEnabled || self.isPaused || !self.isPlaying || self.highlightLineRects.count == 0) return;
+    CGFloat progress = 0.0;
+    if (self.audioPlayer && self.audioPlayer.duration > 0.1) {
+        progress = fmax(0.0, fmin(1.0, self.audioPlayer.currentTime / self.audioPlayer.duration));
+    } else if (self.chunkSpeakStartTime && self.chunkEstimatedDuration > 0.1) {
+        NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:self.chunkSpeakStartTime];
+        progress = fmax(0.0, fmin(1.0, elapsed / self.chunkEstimatedDuration));
+    }
+
+    CGFloat totalW = 0.0;
+    for (NSValue *v in self.highlightLineRects) totalW += v.CGRectValue.size.width;
+    if (totalW <= 1.0) return;
+
+    CGFloat coveredW = totalW * progress;
+    CGFloat accW = 0.0;
+    for (NSUInteger i = 0; i < self.highlightLineRects.count && i < self.highlightProgressViews.count; i++) {
+        CGRect r = self.highlightLineRects[i].CGRectValue;
+        UIView *progView = self.highlightProgressViews[i];
+        CGFloat lineProgW = 0.0;
+        if (coveredW >= accW + r.size.width) {
+            lineProgW = r.size.width;
+        } else if (coveredW > accW) {
+            lineProgW = coveredW - accW;
+        }
+        progView.frame = CGRectMake(0, 0, lineProgW, r.size.height);
+        accW += r.size.width;
+    }
 }
 
 - (void)highlightChunkInReader:(NSString *)chunkText {
@@ -1835,20 +1896,71 @@
     NSString *n2 = (chunkText.length > 22) ? [chunkText substringWithRange:NSMakeRange(6, MIN((NSUInteger)16, chunkText.length - 6))] : n1;
 
     UIView *hostView = nil;
-    CGRect targetRect = [self findHighlightRectInView:root window:appWin fullChunk:chunkText n1:n1 n2:n2 hostView:&hostView];
-    if (!CGRectIsEmpty(targetRect) && targetRect.size.height > 4 && targetRect.size.height < self.overlayWindow.bounds.size.height * 0.7) {
+    NSArray<NSValue *> *ovRects = [self findHighlightLineRectsInView:root window:appWin fullChunk:chunkText n1:n1 n2:n2 hostView:&hostView];
+    if (ovRects.count > 0) {
         UIView *dest = hostView ?: self.overlayWindow.rootViewController.view;
-        CGRect rectInDest = (dest == self.overlayWindow.rootViewController.view)
-            ? targetRect
-            : [dest convertRect:targetRect fromView:self.overlayWindow];
-        CGRect padded = CGRectInset(rectInDest, -4, -2);
+        CGRect unionRect = CGRectNull;
+        NSMutableArray<NSValue *> *destRects = [NSMutableArray arrayWithCapacity:ovRects.count];
+        for (NSValue *val in ovRects) {
+            CGRect rOv = val.CGRectValue;
+            CGRect rDest = (dest == self.overlayWindow.rootViewController.view) ? rOv : [dest convertRect:rOv fromView:self.overlayWindow];
+            CGRect padded = CGRectInset(rDest, -2, -1);
+            [destRects addObject:[NSValue valueWithCGRect:padded]];
+            unionRect = CGRectIsNull(unionRect) ? padded : CGRectUnion(unionRect, padded);
+        }
+        if (CGRectIsEmpty(unionRect) || unionRect.size.height >= self.overlayWindow.bounds.size.height * 0.7) {
+            [self clearHighlightInReader];
+            return;
+        }
         if (self.readerHighlightView.superview != dest) {
             [self.readerHighlightView removeFromSuperview];
             [dest addSubview:self.readerHighlightView];
         }
+        self.readerHighlightView.frame = unionRect;
         self.readerHighlightView.hidden = NO;
-        [UIView animateWithDuration:0.18 animations:^{
-            self.readerHighlightView.frame = padded;
+
+        // Clear old pills and create per-line pills + progress sweep layers
+        for (UIView *pv in self.highlightPillViews) [pv removeFromSuperview];
+        [self.highlightPillViews removeAllObjects];
+        [self.highlightProgressViews removeAllObjects];
+
+        NSMutableArray<NSValue *> *localRects = [NSMutableArray arrayWithCapacity:destRects.count];
+        for (NSValue *val in destRects) {
+            CGRect r = val.CGRectValue;
+            CGRect local = CGRectMake(r.origin.x - unionRect.origin.x, r.origin.y - unionRect.origin.y, r.size.width, r.size.height);
+            [localRects addObject:[NSValue valueWithCGRect:local]];
+
+            UIView *pill = [[UIView alloc] initWithFrame:local];
+            pill.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.12];
+            pill.layer.cornerRadius = 4.0;
+            pill.clipsToBounds = YES;
+            pill.alpha = 0.0;
+
+            UIView *prog = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, local.size.height)];
+            prog.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.24];
+            [pill addSubview:prog];
+
+            [self.readerHighlightView addSubview:pill];
+            [self.highlightPillViews addObject:pill];
+            [self.highlightProgressViews addObject:prog];
+        }
+        self.highlightLineRects = localRects;
+        self.chunkSpeakStartTime = [NSDate date];
+        self.chunkEstimatedDuration = fmax(0.8, (CGFloat)chunkText.length / (14.5 * fmax(0.5, self.speedMultiplier)));
+
+        [UIView animateWithDuration:0.16 animations:^{
+            for (UIView *pv in self.highlightPillViews) pv.alpha = 1.0;
+        }];
+
+        [self.highlightSweepTimer invalidate];
+        __weak typeof(self) weakSelf = self;
+        self.highlightSweepTimer = [NSTimer scheduledTimerWithTimeInterval:0.06 repeats:YES block:^(NSTimer *t) {
+            if (!weakSelf || !weakSelf.isPlaying || weakSelf.isPaused) {
+                [t invalidate];
+                weakSelf.highlightSweepTimer = nil;
+                return;
+            }
+            [weakSelf updateHighlightSweepProgress];
         }];
         return;
     }
@@ -1891,6 +2003,13 @@
 }
 
 - (void)clearHighlightInReader {
+    [self.highlightSweepTimer invalidate];
+    self.highlightSweepTimer = nil;
+    self.highlightLineRects = nil;
+    for (UIView *pv in self.highlightPillViews) [pv removeFromSuperview];
+    [self.highlightPillViews removeAllObjects];
+    [self.highlightProgressViews removeAllObjects];
+
     self.readerHighlightView.hidden = YES;
     self.readerHighlightView.frame = CGRectZero;
     [self.readerHighlightView removeFromSuperview];
@@ -1901,7 +2020,7 @@
 
     NSMutableArray<WKWebView *> *wvs = [NSMutableArray array];
     [self findWebViewsInView:root out:wvs];
-    NSString *js = @"document.querySelectorAll('.vs-tts-hl').forEach(function(e){e.style.background='';e.classList.remove('vs-tts-hl');});";
+    NSString *js = @"document.querySelectorAll('.vs-tts-hl').forEach(function(e){var p=e.parentNode;if(p){p.replaceChild(document.createTextNode(e.textContent),e);p.normalize();}});";
     for (WKWebView *wv in wvs) {
         [wv evaluateJavaScript:js completionHandler:nil];
     }
