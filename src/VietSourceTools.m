@@ -61,6 +61,7 @@
 @property (nonatomic, strong) UISlider *extraSlider;
 @property (nonatomic, strong) UISlider *volumeSlider;
 @property (nonatomic, assign) BOOL isExpanded;
+@property (nonatomic, assign) BOOL isMinimized;
 
 // TTS Engines & Voices
 @property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
@@ -1020,12 +1021,15 @@
     self.isPlaying = YES;
     self.isPaused = NO;
     if (self.keepScreenOn) [UIApplication sharedApplication].idleTimerDisabled = YES;
-    [self showMiniPlayerAnimated];
+    if (!self.isMinimized) {
+        [self showMiniPlayerAnimated];
+    }
     [self bringToFrontIfNeeded];
     [self playCurrentChunk];
 }
 
 - (void)minimizePlayerTapped {
+    self.isMinimized = YES;
     if (self.miniPlayer.hidden) return;
     [UIView animateWithDuration:0.22 animations:^{
         self.miniPlayer.alpha = 0.0;
@@ -1038,6 +1042,7 @@
 }
 
 - (void)showMiniPlayerAnimated {
+    self.isMinimized = NO;
     [self syncBgThemeUI];
     if (!self.miniPlayer.hidden && self.miniPlayer.alpha > 0.9) return;
     self.miniPlayer.hidden = NO;
@@ -1697,6 +1702,7 @@
 }
 
 - (void)stopAndHidePlayer {
+    self.isMinimized = NO;
     [self stopInternalOnly];
     [self.sleepCheckTimer invalidate];
     self.sleepCheckTimer = nil;
