@@ -587,7 +587,11 @@
     if (view.hidden || view.alpha < 0.01) return;
     if ([view isKindOfClass:[UITabBar class]] ||
         [view isKindOfClass:[UINavigationBar class]] ||
+        [view isKindOfClass:[UIToolbar class]] ||
+        [view isKindOfClass:[UIControl class]] ||
+        [view isKindOfClass:[UIPickerView class]] ||
         [view isKindOfClass:[UIVisualEffectView class]]) return;
+    if (view.accessibilityTraits & UIAccessibilityTraitButton) return;
 
     CGRect screenRect = [view convertRect:view.bounds toView:win];
     if (!CGRectIsEmpty(screenRect) && !CGRectIntersectsRect(screenRect, win.bounds)) return;
@@ -609,11 +613,12 @@
         NSString *acc = view.accessibilityLabel;
         if (acc.length > 0) {
             stats[@"acc"] = @([stats[@"acc"] integerValue] + 1);
-            [self appendCandidateText:acc minLen:4 toChunks:chunks seen:seen];
+            [self appendCandidateText:acc minLen:18 toChunks:chunks seen:seen];
         }
         NSArray *elems = view.accessibilityElements;
         if ([elems isKindOfClass:[NSArray class]]) {
             for (id el in elems) {
+                if ([el respondsToSelector:@selector(accessibilityTraits)] && ([el accessibilityTraits] & UIAccessibilityTraitButton)) continue;
                 if ([el respondsToSelector:@selector(accessibilityLabel)]) {
                     NSString *elAcc = [el accessibilityLabel];
                     if (elAcc.length > 0) {
@@ -646,6 +651,13 @@
     if (!appWin) { completion(nil, @"No active appWindow"); return; }
 
     UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
+    while (topVC.presentingViewController &&
+           (topVC.modalPresentationStyle == UIModalPresentationPopover ||
+            topVC.modalPresentationStyle == UIModalPresentationFormSheet ||
+            topVC.modalPresentationStyle == UIModalPresentationPageSheet ||
+            [topVC isKindOfClass:[UIAlertController class]])) {
+        topVC = topVC.presentingViewController;
+    }
     UIView *scanRoot = topVC.view ?: appWin;
 
     NSMutableArray<WKWebView *> *webViews = [NSMutableArray array];
@@ -879,6 +891,13 @@
     [self showTapRippleAtPoint:ptInOv];
 
     UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
+    while (topVC.presentingViewController &&
+           (topVC.modalPresentationStyle == UIModalPresentationPopover ||
+            topVC.modalPresentationStyle == UIModalPresentationFormSheet ||
+            topVC.modalPresentationStyle == UIModalPresentationPageSheet ||
+            [topVC isKindOfClass:[UIAlertController class]])) {
+        topVC = topVC.presentingViewController;
+    }
     UIView *scanRoot = topVC.view ?: appWin;
     UIView *hit = [scanRoot hitTest:[scanRoot convertPoint:ptInWin fromView:appWin] withEvent:nil];
 
@@ -1201,6 +1220,13 @@
 
     UIWindow *appWin = [self appContentWindow];
     UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
+    while (topVC.presentingViewController &&
+           (topVC.modalPresentationStyle == UIModalPresentationPopover ||
+            topVC.modalPresentationStyle == UIModalPresentationFormSheet ||
+            topVC.modalPresentationStyle == UIModalPresentationPageSheet ||
+            [topVC isKindOfClass:[UIAlertController class]])) {
+        topVC = topVC.presentingViewController;
+    }
     UIView *scanRoot = topVC.view ?: appWin;
 
     NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
@@ -2514,6 +2540,10 @@
     if (self.miniPlayer.hidden && (self.isPlaying || self.chunks.count > 0)) {
         [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔼 Show TTS Mini Player" : @"🔼 Hiện Mini Player TTS") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self showMiniPlayerAnimated];
+        }]];
+    } else if (!self.miniPlayer.hidden) {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔽 Minimize Mini Player (Keep Playing)" : @"🔽 Ẩn tạm Mini Player (Vẫn đọc)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self minimizePlayerTapped];
         }]];
     }
 
