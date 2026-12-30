@@ -48,6 +48,7 @@
 @property (nonatomic, strong) UIButton *bgThemeBtn;
 @property (nonatomic, strong) UIButton *netBtn;
 @property (nonatomic, strong) UIButton *fallbackBtn;
+@property (nonatomic, strong) UIButton *langBtn;
 @property (nonatomic, strong) UILabel *pitchLabel;
 @property (nonatomic, strong) UISlider *pitchSlider;
 @property (nonatomic, strong) UILabel *extraLabel;
@@ -83,6 +84,7 @@
 @property (nonatomic, assign) NSInteger currentChunk;
 @property (nonatomic, copy) NSString *selectedVoiceId;
 @property (nonatomic, copy) NSString *selectedVoiceTitle;
+@property (nonatomic, copy) NSString *ttsLang; // @"vi" or @"en"
 @property (nonatomic, assign) BOOL autoTurnPage;
 @property (nonatomic, copy) NSString *lastPageSignature;
 @property (nonatomic, strong) NSMutableSet<NSString *> *visitedPageSignatures;
@@ -123,13 +125,9 @@
         inst.bgTheme = (savedBg >= 0 && savedBg <= 20) ? savedBg : 0;
         inst.scrollSpeed = 36.0f;
         NSString *savedVid = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsVoiceId"];
-        if (!savedVid || [savedVid hasPrefix:@"edge_"] || [savedVid isEqualToString:@"sherpa_vi"]) {
-            inst.selectedVoiceId = @"google_vi";
-            inst.selectedVoiceTitle = @"Chị Google (Chuẩn)";
-        } else {
-            inst.selectedVoiceId = savedVid;
-            inst.selectedVoiceTitle = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsVoiceTitle"] ?: @"Chị Google (Chuẩn)";
-        }
+        inst.selectedVoiceId = savedVid ?: @"google_vi";
+        inst.selectedVoiceTitle = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsVoiceTitle"] ?: @"Chị Google (Chuẩn)";
+        inst.ttsLang = [[NSUserDefaults standardUserDefaults] stringForKey:@"VSToolsLang"] ?: @"vi";
         inst.netMode = [[NSUserDefaults standardUserDefaults] integerForKey:@"VSToolsNetMode"]; // default 0: WiFi Online / 4G Offline
         id kso = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsKeepScreenOn"];
         inst.keepScreenOn = kso ? [kso boolValue] : YES; // default YES while TTS is active
@@ -379,23 +377,27 @@
     sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     [exp addSubview:sep];
 
-    CGFloat bw = (w - 35.0) / 4.0;
+    CGFloat bw = (w - 40.0) / 5.0;
     UIButton *sBtn = [self makePillButton:@"📜 Cuộn" frame:CGRectMake(10, 8, bw, 30) action:@selector(toggleAutoScrollTapped)];
-    UIButton *rBtn = [self makePillButton:@"🎵 Nhạc ▾" frame:CGRectMake(15 + bw, 8, bw, 30) action:@selector(showBgThemeSheet)];
-    NSString *netTitle = (self.netMode == 0) ? @"📡 Wi-Fi" : (self.netMode == 1) ? @"📡 4G+WiFi" : @"📡 Offline";
+    UIButton *rBtn = [self makePillButton:@"🎵 Nhạc" frame:CGRectMake(15 + bw, 8, bw, 30) action:@selector(showBgThemeSheet)];
+    NSString *netTitle = (self.netMode == 0) ? @"📡 WiFi" : (self.netMode == 1) ? @"📡 4G" : @"📡 Off";
     UIButton *nBtn = [self makePillButton:netTitle frame:CGRectMake(20 + bw * 2, 8, bw, 30) action:@selector(cycleNetModeTapped)];
-    UIButton *fbBtn = [self makePillButton:@"🛡 Dự phòng" frame:CGRectMake(25 + bw * 3, 8, bw, 30) action:@selector(toggleFallbackTapped)];
+    UIButton *fbBtn = [self makePillButton:@"🛡 iOS" frame:CGRectMake(25 + bw * 3, 8, bw, 30) action:@selector(toggleFallbackTapped)];
     fbBtn.backgroundColor = self.fallbackToOfflineEnabled
         ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.35]
         : [UIColor colorWithWhite:1.0 alpha:0.10];
+    NSString *lgTitle = [self.ttsLang isEqualToString:@"en"] ? @"🌐 EN" : @"🌐 VI";
+    UIButton *lBtn = [self makePillButton:lgTitle frame:CGRectMake(30 + bw * 4, 8, bw, 30) action:@selector(toggleLangTapped)];
     [exp addSubview:sBtn];
     [exp addSubview:rBtn];
     [exp addSubview:nBtn];
     [exp addSubview:fbBtn];
+    [exp addSubview:lBtn];
     self.scrollBtn = sBtn;
     self.bgThemeBtn = rBtn;
     self.netBtn = nBtn;
     self.fallbackBtn = fbBtn;
+    self.langBtn = lBtn;
 
     UILabel *pLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 46, 98, 20)];
     pLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
@@ -446,7 +448,10 @@
     b.layer.cornerRadius = 8.0;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.72;
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, 3, 0, 3);
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
@@ -953,7 +958,8 @@
     NSString *text = self.chunks[idx];
     NSString *encoded = [text stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
     NSString *spdParam = [self.selectedVoiceId isEqualToString:@"google_slow"] ? @"&ttsspeed=0.88" : @"";
-    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob%@&q=%@", spdParam, encoded];
+    NSString *tl = [self.ttsLang isEqualToString:@"en"] ? @"en" : @"vi";
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&tl=%@&client=tw-ob%@&q=%@", tl, spdParam, encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) { if (completion) completion(nil); return; }
 
@@ -1123,12 +1129,13 @@
 
 - (AVSpeechSynthesisVoice *)bestVietnameseVoice {
     NSArray<AVSpeechSynthesisVoice *> *voices = [AVSpeechSynthesisVoice speechVoices];
-    AVSpeechSynthesisVoice *fallback = [AVSpeechSynthesisVoice voiceWithLanguage:@"vi-VN"];
+    NSString *pref = [self.ttsLang isEqualToString:@"en"] ? @"en" : @"vi";
+    AVSpeechSynthesisVoice *fallback = [AVSpeechSynthesisVoice voiceWithLanguage:([pref isEqualToString:@"en"] ? @"en-US" : @"vi-VN")];
     for (AVSpeechSynthesisVoice *v in voices) {
         if ([v.identifier isEqualToString:self.selectedVoiceId]) return v;
     }
     for (AVSpeechSynthesisVoice *v in voices) {
-        if ([v.language hasPrefix:@"vi"]) {
+        if ([v.language hasPrefix:pref]) {
             if (v.quality == AVSpeechSynthesisVoiceQualityEnhanced) return v;
             if (!fallback) fallback = v;
         }
@@ -1877,8 +1884,23 @@
 - (void)cycleNetModeTapped {
     self.netMode = (self.netMode + 1) % 3;
     [[NSUserDefaults standardUserDefaults] setInteger:self.netMode forKey:@"VSToolsNetMode"];
-    NSString *netTitle = (self.netMode == 0) ? @"📡 Wi-Fi" : (self.netMode == 1) ? @"📡 4G+WiFi" : @"📡 Offline";
+    NSString *netTitle = (self.netMode == 0) ? @"📡 WiFi" : (self.netMode == 1) ? @"📡 4G" : @"📡 Off";
     [self.netBtn setTitle:netTitle forState:UIControlStateNormal];
+}
+
+- (void)toggleLangTapped {
+    self.ttsLang = [self.ttsLang isEqualToString:@"en"] ? @"vi" : @"en";
+    [[NSUserDefaults standardUserDefaults] setObject:self.ttsLang forKey:@"VSToolsLang"];
+    [self.langBtn setTitle:([self.ttsLang isEqualToString:@"en"] ? @"🌐 EN" : @"🌐 VI") forState:UIControlStateNormal];
+    [self.audioCache removeAllObjects];
+    [self stopAudioOnly];
+    if (self.chunks.count > 0) {
+        self.isPlaying = YES;
+        [self playCurrentChunk];
+    } else {
+        [self updateMiniPlayerUIWithState:([self.ttsLang isEqualToString:@"en"] ? @"Lang: EN" : @"Ngôn ngữ: VI")
+                                 dotColor:[UIColor systemTealColor]];
+    }
 }
 
 - (void)toggleFallbackTapped {
