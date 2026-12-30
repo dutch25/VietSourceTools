@@ -347,7 +347,7 @@
     UIButton *spdBtn  = [self makePillButton:[NSString stringWithFormat:@"%.2gx", self.speedMultiplier] frame:CGRectMake(107, ctrlY, 40, 28) action:@selector(cycleSpeedTapped)];
     UIButton *autoB   = [self makePillButton:@"Auto" frame:CGRectMake(150, ctrlY, 40, 28) action:@selector(toggleAutoNextTapped)];
     UIButton *slpBtn  = [self makePillButton:@"⏱" frame:CGRectMake(193, ctrlY, 46, 28) action:@selector(cycleSleepTimerTapped)];
-    UIButton *vBtn    = [self makePillButton:@"Giọng ▾" frame:CGRectMake(242, ctrlY, w - 252, 28) action:@selector(showVoiceDropdownTapped)];
+    UIButton *vBtn    = [self makePillButton:([self.ttsLang isEqualToString:@"en"] ? @"Voice ▾" : @"Giọng ▾") frame:CGRectMake(242, ctrlY, w - 252, 28) action:@selector(showVoiceDropdownTapped)];
 
     [card addSubview:prevBtn];
     [card addSubview:playBtn];
@@ -1080,7 +1080,7 @@
             ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.35]
             : [UIColor colorWithWhite:1.0 alpha:0.10];
         [self updateSleepButtonTitle];
-        [self.voiceBtn setTitle:@"Giọng ▾" forState:UIControlStateNormal];
+        [self.voiceBtn setTitle:([self.ttsLang isEqualToString:@"en"] ? @"Voice ▾" : @"Giọng ▾") forState:UIControlStateNormal];
     });
 }
 
@@ -1525,12 +1525,19 @@
 - (void)showVoiceDropdownTapped {
     UIViewController *presenter = self.overlayWindow.rootViewController;
     if (!presenter) return;
+    BOOL en = [self.ttsLang isEqualToString:@"en"];
 
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Chọn Giọng Đọc (TTS)"
-                                                                   message:@"Mẹo: Vào Cài đặt iPhone → Trợ năng → Nội dung được đọc → Tiếng Việt để tải giọng Linh (Enhanced)"
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:(en ? @"Select TTS Voice" : @"Chọn Giọng Đọc (TTS)")
+                                                                   message:(en ? @"Tip: iPhone Settings → Accessibility → Spoken Content → Voices to download Enhanced voices"
+                                                                               : @"Mẹo: Vào Cài đặt iPhone → Trợ năng → Nội dung được đọc → Tiếng Việt để tải giọng Linh (Enhanced)")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
 
-    NSArray<NSArray<NSString *> *> *presets = @[
+    NSArray<NSArray<NSString *> *> *presets = en ? @[
+        @[@"google_vi", @"Google Voice (Standard)"],
+        @[@"google_slow", @"Google Voice (Storytelling - Slow)"],
+        @[@"ios_male", @"iOS Deep Male (Offline - Pitch 0.85)"],
+        @[@"ios_female", @"iOS Clear Female (Offline - Pitch 1.15)"],
+    ] : @[
         @[@"google_vi", @"Chị Google (TikTok/CapCut - Chuẩn)"],
         @[@"google_slow", @"Chị Google (Kể Chuyện - Nhẹ)"],
         @[@"ios_male", @"iOS Nam Trầm (Offline - Pitch 0.85)"],
@@ -1543,8 +1550,9 @@
         }]];
     }
 
+    NSString *langPrefix = en ? @"en" : @"vi";
     for (AVSpeechSynthesisVoice *v in [AVSpeechSynthesisVoice speechVoices]) {
-        if ([v.language hasPrefix:@"vi"]) {
+        if ([v.language hasPrefix:langPrefix]) {
             NSString *q = (v.quality == AVSpeechSynthesisVoiceQualityEnhanced) ? @" (Enhanced)" : @"";
             NSString *title = [NSString stringWithFormat:@"iOS %@%@ [%@]", v.name, q, v.language];
             NSString *mark = [self.selectedVoiceId isEqualToString:v.identifier] ? @"✓ " : @"";
@@ -1554,7 +1562,7 @@
         }
     }
 
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Close" : @"Đóng") style:UIAlertActionStyleCancel handler:nil]];
     if (sheet.popoverPresentationController && self.voiceBtn) {
         sheet.popoverPresentationController.sourceView = self.voiceBtn;
         sheet.popoverPresentationController.sourceRect = self.voiceBtn.bounds;
