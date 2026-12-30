@@ -2537,27 +2537,28 @@
                                                                    message:(en ? @"TTS Mini Player & Reader Utilities" : @"Mini Player TTS & Tiện ích nhanh")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
 
-    if (self.miniPlayer.hidden && (self.isPlaying || self.chunks.count > 0)) {
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔼 Show TTS Mini Player" : @"🔼 Hiện Mini Player TTS") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self showMiniPlayerAnimated];
-        }]];
-    } else if (!self.miniPlayer.hidden) {
+    BOOL hasActiveSession = (self.isPlaying || self.chunks.count > 0);
+    if (!self.miniPlayer.hidden) {
         [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔽 Minimize Mini Player (Keep Playing)" : @"🔽 Ẩn tạm Mini Player (Vẫn đọc)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self minimizePlayerTapped];
         }]];
-    }
-
-    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔊 Read Page (Open TTS Mini Player)" : @"🔊 Đọc truyện chữ (Mở Mini Player)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self startTTSWithText:text debugInfo:debugInfo];
-            });
-        }];
-    }]];
-
-    if (!self.miniPlayer.hidden) {
         [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏹ Close TTS Mini Player" : @"⏹ Đóng Mini Player TTS") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [self stopAndHidePlayer];
+        }]];
+    } else if (hasActiveSession) {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔼 Show TTS Mini Player" : @"🔼 Hiện Mini Player TTS") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self showMiniPlayerAnimated];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏹ Stop & Close TTS" : @"⏹ Dừng & Đóng TTS") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            [self stopAndHidePlayer];
+        }]];
+    } else {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔊 Read Page (Open TTS Mini Player)" : @"🔊 Đọc truyện chữ (Mở Mini Player)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self startTTSWithText:text debugInfo:debugInfo];
+                });
+            }];
         }]];
     }
 
