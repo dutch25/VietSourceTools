@@ -1437,6 +1437,7 @@
     BOOL en = [self isEnglishUI];
     [self.voiceBtn setTitle:(en ? @"Voice ▾" : @"Giọng ▾") forState:UIControlStateNormal];
     [self.scrollBtn setTitle:(en ? @"📜 Scroll" : @"📜 Cuộn") forState:UIControlStateNormal];
+    [self.langBtn setTitle:(en ? @"🌐 EN" : @"🌐 VI") forState:UIControlStateNormal];
     self.pitchLabel.text = [NSString stringWithFormat:(en ? @"🎵 Pitch: %.2fx" : @"🎵 Cao độ: %.2fx"), self.pitchMultiplier];
     [self syncBgThemeUI];
     [self updateSleepButtonTitle];
@@ -2303,19 +2304,28 @@
     [self.netBtn setTitle:netTitle forState:UIControlStateNormal];
 }
 
-- (void)toggleLangTapped {
-    self.ttsLang = [self.ttsLang isEqualToString:@"en"] ? @"vi" : @"en";
-    [[NSUserDefaults standardUserDefaults] setObject:self.ttsLang forKey:@"VSToolsLang"];
-    [self.langBtn setTitle:([self.ttsLang isEqualToString:@"en"] ? @"🌐 EN" : @"🌐 VI") forState:UIControlStateNormal];
+- (void)setSyncedLanguage:(NSString *)lang {
+    NSString *target = [lang isEqualToString:@"en"] ? @"en" : @"vi";
+    self.ttsLang = target;
+    self.uiLang = target;
+    [[NSUserDefaults standardUserDefaults] setObject:target forKey:@"VSToolsLang"];
+    [[NSUserDefaults standardUserDefaults] setObject:target forKey:@"VSToolsUILang"];
+    [self refreshUILanguageLabels];
     [self.audioCache removeAllObjects];
-    [self stopAudioOnly];
-    if (self.chunks.count > 0) {
-        self.isPlaying = YES;
+    if (self.chunks.count > 0 && self.isPlaying && !self.isPaused) {
+        [self stopAudioOnly];
         [self playCurrentChunk];
+    } else if (self.chunks.count > 0) {
+        [self updateMiniPlayerUIWithState:(self.isPaused ? @"Tạm dừng" : @"Đang đọc")
+                                 dotColor:(self.isPaused ? [UIColor systemOrangeColor] : [UIColor systemGreenColor])];
     } else {
-        [self updateMiniPlayerUIWithState:([self.ttsLang isEqualToString:@"en"] ? @"Lang: EN" : @"Ngôn ngữ: VI")
-                                 dotColor:[UIColor systemTealColor]];
+        self.statusLabel.text = [target isEqualToString:@"en"] ? @"TTS Ready" : @"TTS Sẵn Sàng";
     }
+}
+
+- (void)toggleLangTapped {
+    NSString *nextLang = [self.ttsLang isEqualToString:@"en"] ? @"vi" : @"en";
+    [self setSyncedLanguage:nextLang];
 }
 
 
@@ -2508,10 +2518,8 @@
 
     NSString *uiLangLabel = en ? @"🌍 UI Language: English (Switch to Tiếng Việt)" : @"🌍 Ngôn ngữ giao diện: Tiếng Việt (Đổi English)";
     [sheet addAction:[UIAlertAction actionWithTitle:uiLangLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.uiLang = en ? @"vi" : @"en";
-        [[NSUserDefaults standardUserDefaults] setObject:self.uiLang forKey:@"VSToolsUILang"];
-        [self refreshUILanguageLabels];
-        [self showToast:([self isEnglishUI] ? @"UI language switched to English." : @"Đã chuyển giao diện sang Tiếng Việt.")];
+        [self setSyncedLanguage:(en ? @"vi" : @"en")];
+        [self showToast:([self isEnglishUI] ? @"Language switched to English." : @"Đã chuyển ngôn ngữ sang Tiếng Việt.")];
     }]];
 
     [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🗑 Clear WebView/URL Cache" : @"🗑 Xóa Cache (Khi lỗi ảnh/mạng)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
