@@ -2,6 +2,12 @@
 
 Lightweight `.dylib` addon (`~269 KB`, `arm64`, iOS `14.0+`) for **Paperback** — adds a floating **TTS Mini Player**, **Sentence Highlight**, **19 Ambient Themes**, **Auto-Scroll**, and **Sleep Timer** without modifying the IPA. Compatible with **TrollFools / TrollStore / ESign / Sideloadly**.
 
+### Preview
+
+| Compact | Expanded |
+| :---: | :---: |
+| <img src="assets/preview-compact.jpg" width="260" alt="Compact Mini Player"> | <img src="assets/preview-expanded.jpg" width="260" alt="Expanded Mini Player"> |
+
 ---
 
 ## English
