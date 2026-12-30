@@ -1582,6 +1582,7 @@
         NSString *state = [weakSelf.ttsLang isEqualToString:@"en"] ? @"Reading" : @"Đang đọc";
         weakSelf.statusLabel.text = [weakSelf formattedStatusTextWithState:state];
     }];
+    [[NSRunLoop mainRunLoop] addTimer:self.listenUiTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)stopAudioOnly {
@@ -2010,7 +2011,7 @@
 
         [self.highlightSweepTimer invalidate];
         __weak typeof(self) weakSelf = self;
-        self.highlightSweepTimer = [NSTimer scheduledTimerWithTimeInterval:0.06 repeats:YES block:^(NSTimer *t) {
+        self.highlightSweepTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *t) {
             if (!weakSelf || !weakSelf.isPlaying || weakSelf.isPaused) {
                 [t invalidate];
                 weakSelf.highlightSweepTimer = nil;
@@ -2018,6 +2019,7 @@
             }
             [weakSelf updateHighlightSweepProgress];
         }];
+        [[NSRunLoop mainRunLoop] addTimer:self.highlightSweepTimer forMode:NSRunLoopCommonModes];
         return;
     }
     self.readerHighlightView.hidden = YES;
