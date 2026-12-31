@@ -6,6 +6,7 @@
 #import <Network/Network.h>
 #import <objc/message.h>
 #import "AmbientAudioSynth.h"
+#import "VieNeuEngine.h"
 
 @interface VSOverlayWindow : UIWindow
 @property (nonatomic, weak) UIView *floatingBtn;
@@ -1058,6 +1059,10 @@
     BOOL isEn = [self.ttsLang isEqualToString:@"en"];
     if ([self.selectedVoiceId isEqualToString:@"google_vi"]) return @"Google";
     if ([self.selectedVoiceId isEqualToString:@"google_slow"]) return isEn ? @"GG Slow" : @"GG Nhẹ";
+    if ([self.selectedVoiceId hasPrefix:@"vieneu_"]) {
+        NSString *vn = [self.selectedVoiceId substringFromIndex:7];
+        return vn.length > 14 ? [[vn substringToIndex:13] stringByAppendingString:@"…"] : vn;
+    }
     NSString *title = self.selectedVoiceTitle ?: @"TTS";
     NSRange openParen = [title rangeOfString:@"("];
     NSRange closeParen = [title rangeOfString:@")"];
@@ -1297,6 +1302,41 @@
     });
 }
 
+- (void)fetchVieNeuTTSForIndex:(NSInteger)idx token:(NSUInteger)token completion:(void (^ _Nullable)(NSData * _Nullable wav))completion {
+    if (token != self.sessionToken || idx < 0 || idx >= (NSInteger)self.chunks.count) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSData *cached = self.audioCache[@(idx)];
+    if (cached) {
+        if (completion) completion(cached);
+        return;
+    }
+    NSString *text = self.chunks[idx];
+    NSString *vName = [self.selectedVoiceId hasPrefix:@"vieneu_"] ? [self.selectedVoiceId substringFromIndex:7] : @"Hải Đăng";
+    static dispatch_queue_t vnQueue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        vnQueue = dispatch_queue_create("com.vietsourcetools.vieneu", DISPATCH_QUEUE_SERIAL);
+    });
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(vnQueue, ^{
+        if (!weakSelf || token != weakSelf.sessionToken) return;
+        NSData *wav = nil;
+        NSString *errMsg = nil;
+        BOOL ok = [[VieNeuEngine shared] synthesizeText:text voiceId:vName outWavData:&wav error:&errMsg];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!weakSelf || token != weakSelf.sessionToken) return;
+            if (ok && wav.length > 44) {
+                weakSelf.audioCache[@(idx)] = wav;
+                if (completion) completion(wav);
+            } else {
+                if (completion) completion(nil);
+            }
+        });
+    });
+}
+
 - (void)playCurrentChunk {
     if (self.currentChunk < 0 || self.currentChunk >= (NSInteger)self.chunks.count) {
         if (self.sleepMinutes == -1) {
@@ -1321,7 +1361,32 @@
     NSUInteger tok = self.sessionToken;
     self.isPaused = NO;
 
-    if ([self isOnlineVoiceSelected]) {
+    if ([self.selectedVoiceId hasPrefix:@"vieneu_"]) {
+        if (![[VieNeuEngine shared] isModelReady]) {
+            [self speakChunkOffline:self.currentChunk];
+            return;
+        }
+        [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
+        [self fetchVieNeuTTSForIndex:self.currentChunk token:tok completion:^(NSData *wav) {
+            if (tok != self.sessionToken || self.isPaused) return;
+            if (wav) {
+                NSError *err = nil;
+                self.audioPlayer = [[AVAudioPlayer alloc] initWithData:wav error:&err];
+                if (self.audioPlayer && !err) {
+                    self.audioPlayer.delegate = self;
+                    self.audioPlayer.enableRate = YES;
+                    self.audioPlayer.rate = self.speedMultiplier;
+                    self.audioPlayer.volume = self.ttsVolume;
+                    [self.audioPlayer prepareToPlay];
+                    [self.audioPlayer play];
+                    [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
+                    [self fetchVieNeuTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
+                    return;
+                }
+            }
+            [self speakChunkOffline:self.currentChunk];
+        }];
+    } else if ([self isOnlineVoiceSelected]) {
         [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
         [self fetchGoogleTTSForIndex:self.currentChunk token:tok completion:^(NSData *mp3) {
             if (tok != self.sessionToken || self.isPaused) return;
@@ -1617,6 +1682,30 @@
                                                                                : @"Mẹo: Vào Cài đặt iPhone → Trợ năng → Nội dung được đọc → Tiếng Việt để tải giọng Linh (Enhanced)")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
 
+    if ([[VieNeuEngine shared] isModelReady]) {
+        NSArray<NSDictionary<NSString *, NSString *> *> *vnVoices = [[VieNeuEngine shared] availableVoices];
+        NSUInteger limit = MIN((NSUInteger)8, vnVoices.count);
+        for (NSUInteger i = 0; i < limit; i++) {
+            NSString *vid = [@"vieneu_" stringByAppendingString:vnVoices[i][@"id"]];
+            NSString *lbl = [NSString stringWithFormat:@"🧠 VieNeu · %@", vnVoices[i][@"label"]];
+            NSString *mark = [self.selectedVoiceId isEqualToString:vid] ? @"✓ " : @"";
+            [sheet addAction:[UIAlertAction actionWithTitle:[mark stringByAppendingString:lbl] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                [self selectVoiceId:vid title:vnVoices[i][@"id"]];
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🗑 Delete VieNeu Offline Pack (~260 MB)" : @"🗑 Xóa gói VieNeu Offline (~260 MB)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            if ([self.selectedVoiceId hasPrefix:@"vieneu_"]) {
+                [self selectVoiceId:@"google_vi" title:@"Chị Google (Chuẩn)"];
+            }
+            [[VieNeuEngine shared] deleteModels];
+            [self showToast:(en ? @"Deleted VieNeu-TTS offline pack." : @"Đã xóa gói giọng VieNeu-TTS offline.")];
+        }]];
+    } else {
+        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⬇️ Download VieNeu-TTS v3 Offline (~260 MB)" : @"⬇️ Tải gói VieNeu-TTS v3 Offline (~260 MB)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self startVieNeuDownloadFlow];
+        }]];
+    }
+
     NSArray<NSArray<NSString *> *> *presets = en ? @[
         @[@"google_vi", @"Google Voice (Standard)"],
         @[@"google_slow", @"Google Voice (Storytelling - Slow)"],
@@ -1653,6 +1742,29 @@
         sheet.popoverPresentationController.sourceRect = self.voiceBtn.bounds;
     }
     [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)startVieNeuDownloadFlow {
+    UIViewController *presenter = self.overlayWindow.rootViewController;
+    if (!presenter) return;
+    BOOL en = [self isEnglishUI];
+    UIAlertController *progAlert = [UIAlertController alertControllerWithTitle:(en ? @"Downloading VieNeu-TTS v3" : @"Đang tải VieNeu-TTS v3")
+                                                                       message:(en ? @"Preparing (~260 MB)..." : @"Đang chuẩn bị (~260 MB)...")
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+    [presenter presentViewController:progAlert animated:YES completion:nil];
+
+    [[VieNeuEngine shared] downloadModelsWithProgress:^(float progress, NSString *statusText) {
+        progAlert.message = [NSString stringWithFormat:@"%.0f%% · %@", progress * 100.0f, statusText];
+    } completion:^(BOOL success, NSString * _Nullable errorMsg) {
+        [progAlert dismissViewControllerAnimated:YES completion:^{
+            if (success) {
+                [self selectVoiceId:@"vieneu_Hải Đăng" title:@"Hải Đăng"];
+                [self showToast:(en ? @"VieNeu-TTS v3 ready! Selected voice: Hải Đăng." : @"Đã tải xong VieNeu-TTS v3! Đang chọn giọng: Hải Đăng.")];
+            } else {
+                [self showToast:[NSString stringWithFormat:(en ? @"Download failed: %@" : @"Tải thất bại: %@"), errorMsg ?: @"Unknown"]];
+            }
+        }];
+    }];
 }
 
 - (void)volumeChanged:(UISlider *)sender {
@@ -1704,6 +1816,7 @@
 - (void)stopAndHidePlayer {
     self.isMinimized = NO;
     [self stopInternalOnly];
+    [[VieNeuEngine shared] unloadSessions];
     [self.sleepCheckTimer invalidate];
     self.sleepCheckTimer = nil;
     self.sleepEndDate = nil;
