@@ -45,6 +45,7 @@
 @property (nonatomic, assign) NSTimeInterval chunkEstimatedDuration;
 @property (nonatomic, strong) UIView *statusDot;
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UILabel *telemetryLabel;
 @property (nonatomic, strong) UILabel *snippetLabel;
 @property (nonatomic, strong) UIButton *playPauseBtn;
 @property (nonatomic, strong) UILabel *speedValueLabel;
@@ -486,8 +487,8 @@
     self.playPauseBtn = playBtn;
     self.voiceBtn = vBtn;
 
-    // Expanded panel (y = 106, h = 184 -> total h = 290)
-    UIView *exp = [[UIView alloc] initWithFrame:CGRectMake(0, 106, w, 184)];
+    // Expanded panel (y = 106, h = 206 -> total h = 312)
+    UIView *exp = [[UIView alloc] initWithFrame:CGRectMake(0, 106, w, 206)];
     exp.hidden = YES;
     exp.alpha = 0.0;
 
@@ -495,11 +496,23 @@
     sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     [exp addSubview:sep];
 
+    // Telemetry strip (below compact player, above Vol/Pitch)
+    UILabel *tlm = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 20, 20)];
+    tlm.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+    tlm.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    tlm.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    tlm.layer.cornerRadius = 6.0;
+    tlm.layer.masksToBounds = YES;
+    tlm.textAlignment = NSTextAlignmentCenter;
+    tlm.text = [self currentTelemetrySummary];
+    [exp addSubview:tlm];
+    self.telemetryLabel = tlm;
+
     CGFloat halfW = (w - 26.0) / 2.0;
     BOOL en = [self isEnglishUI];
 
     UILabel *vLbl = nil, *vVal = nil;
-    UIView *volBox = [self makeStepperBoxWithFrame:CGRectMake(10, 8, halfW, 30)
+    UIView *volBox = [self makeStepperBoxWithFrame:CGRectMake(10, 30, halfW, 30)
                                              title:(en ? @"🔊 Vol" : @"🔊 Giọng")
                                         valueLabel:&vVal
                                         titleLabel:&vLbl
@@ -512,7 +525,7 @@
     [exp addSubview:volBox];
 
     UILabel *pLbl = nil, *pVal = nil;
-    UIView *pitBox = [self makeStepperBoxWithFrame:CGRectMake(16 + halfW, 8, halfW, 30)
+    UIView *pitBox = [self makeStepperBoxWithFrame:CGRectMake(16 + halfW, 30, halfW, 30)
                                              title:(en ? @"🎵 Pitch" : @"🎵 Cao độ")
                                         valueLabel:&pVal
                                         titleLabel:&pLbl
@@ -525,7 +538,7 @@
     [exp addSubview:pitBox];
 
     UILabel *bgBtnAsLbl = nil, *bgVal = nil;
-    UIView *bgBox = [self makeStepperBoxWithFrame:CGRectMake(10, 44, halfW, 30)
+    UIView *bgBox = [self makeStepperBoxWithFrame:CGRectMake(10, 66, halfW, 30)
                                             title:(en ? @"🎹 Music ▾" : @"🎹 Nhạc ▾")
                                        valueLabel:&bgVal
                                        titleLabel:&bgBtnAsLbl
@@ -539,7 +552,7 @@
     [exp addSubview:bgBox];
 
     UIButton *slpCard = [UIButton buttonWithType:UIButtonTypeSystem];
-    slpCard.frame = CGRectMake(16 + halfW, 44, halfW, 30);
+    slpCard.frame = CGRectMake(16 + halfW, 66, halfW, 30);
     slpCard.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.16];
     slpCard.layer.cornerRadius = 10.0;
     slpCard.layer.borderWidth = 0.5;
@@ -561,7 +574,7 @@
     [exp addSubview:slpCard];
 
     // Row 3: Dedicated Fallback segmented row [Off | iOS | VieNeu]
-    UIView *fbBox = [[UIView alloc] initWithFrame:CGRectMake(10, 80, w - 20, 30)];
+    UIView *fbBox = [[UIView alloc] initWithFrame:CGRectMake(10, 102, w - 20, 30)];
     fbBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     fbBox.layer.cornerRadius = 10.0;
     UILabel *fbLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, 90, 30)];
@@ -586,12 +599,12 @@
 
     // Row 4 & 5: 3x2 Clear Toggle Pills
     CGFloat tw = (w - 30.0) / 3.0;
-    UIButton *aBtn = [self makePillButton:@"" frame:CGRectMake(10, 116, tw, 28) action:@selector(toggleAutoNextTapped)];
-    UIButton *hBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 116, tw, 28) action:@selector(toggleHighlightTapped)];
-    UIButton *kBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 116, tw, 28) action:@selector(toggleKeepScreenOnTapped)];
-    UIButton *nBtn = [self makePillButton:@"" frame:CGRectMake(10, 148, tw, 28) action:@selector(cycleNetModeTapped)];
-    UIButton *lBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 148, tw, 28) action:@selector(toggleLangTapped)];
-    UIButton *cBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 148, tw, 28) action:@selector(flushCacheButtonTapped)];
+    UIButton *aBtn = [self makePillButton:@"" frame:CGRectMake(10, 138, tw, 28) action:@selector(toggleAutoNextTapped)];
+    UIButton *hBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 138, tw, 28) action:@selector(toggleHighlightTapped)];
+    UIButton *kBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 138, tw, 28) action:@selector(toggleKeepScreenOnTapped)];
+    UIButton *nBtn = [self makePillButton:@"" frame:CGRectMake(10, 170, tw, 28) action:@selector(cycleNetModeTapped)];
+    UIButton *lBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 170, tw, 28) action:@selector(toggleLangTapped)];
+    UIButton *cBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 170, tw, 28) action:@selector(flushCacheButtonTapped)];
     [exp addSubview:aBtn];
     [exp addSubview:hBtn];
     [exp addSubview:kBtn];
@@ -1308,17 +1321,17 @@
     NSInteger secs = totalInt % 60;
     NSString *vName = [self shortVoiceDisplayName];
     NSString *locState = [self localizedStatusState:stateText];
-    NSString *perf = [self currentTelemetrySummary];
     if (self.chunks.count == 0) {
-        return [NSString stringWithFormat:@"%@ · %@ · %@", locState, vName, perf];
+        return [NSString stringWithFormat:@"%@ · %@", locState, vName];
     }
-    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · %02ld:%02ld · %@",
-            locState, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, perf];
+    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · %02ld:%02ld",
+            locState, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs];
 }
 
 - (void)updateMiniPlayerUIWithState:(NSString *)stateText dotColor:(UIColor *)dotColor {
     dispatch_async(dispatch_get_main_queue(), ^{
         self.statusLabel.text = [self formattedStatusTextWithState:stateText];
+        self.telemetryLabel.text = [self currentTelemetrySummary];
         self.statusDot.backgroundColor = dotColor;
 
         if (!self.isPaused && self.isPlaying && !self.isInBackground) {
@@ -2249,6 +2262,7 @@ fallback_player:
         if (weakSelf.isInBackground) return;
         NSString *state = [weakSelf.ttsLang isEqualToString:@"en"] ? @"Reading" : @"Đang đọc";
         weakSelf.statusLabel.text = [weakSelf formattedStatusTextWithState:state];
+        weakSelf.telemetryLabel.text = [weakSelf currentTelemetrySummary];
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.listenUiTimer forMode:NSRunLoopCommonModes];
 }
@@ -2765,7 +2779,10 @@ fallback_player:
 - (void)toggleExpandPlayerTapped {
     self.isExpanded = !self.isExpanded;
     [self.expandBtn setTitle:(self.isExpanded ? @"⤡" : @"⤢") forState:UIControlStateNormal];
-    CGFloat targetH = self.isExpanded ? 290.0 : 106.0;
+    CGFloat targetH = self.isExpanded ? 312.0 : 106.0;
+    if (self.isExpanded) {
+        self.telemetryLabel.text = [self currentTelemetrySummary];
+    }
     CGRect f = self.miniPlayer.frame;
     CGFloat delta = targetH - f.size.height;
     f.size.height = targetH;
