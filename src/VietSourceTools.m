@@ -1169,7 +1169,7 @@
         if (completion) completion(cached);
         return;
     }
-    NSString *text = self.chunks[idx];
+    NSString *text = [[VieNeuEngine shared] normalizeTextIfReady:self.chunks[idx]];
     NSString *encoded = [self urlEncodeQueryValue:text];
     NSString *spdParam = [self.selectedVoiceId isEqualToString:@"google_slow"] ? @"&ttsspeed=0.88" : @"";
     NSString *tl = [self.ttsLang isEqualToString:@"en"] ? @"en" : @"vi";
@@ -1448,7 +1448,8 @@
     }
     [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
 
-    AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:self.chunks[idx]];
+    NSString *spokenText = [[VieNeuEngine shared] normalizeTextIfReady:self.chunks[idx]];
+    AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:spokenText];
     AVSpeechSynthesisVoice *voice = [self bestVietnameseVoice];
     if (voice) utt.voice = voice;
     utt.volume = self.ttsVolume;

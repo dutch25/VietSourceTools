@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)deleteModels;
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)availableVoices;
+- (NSString *)normalizeTextIfReady:(NSString *)text;
 - (BOOL)synthesizeText:(NSString *)text
                voiceId:(NSString *)voiceId
             outWavData:(NSData * _Nullable __autoreleasing * _Nonnull)outWav

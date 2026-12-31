@@ -896,6 +896,23 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
     return idx[dist(_rng)];
 }
 
+- (NSString *)normalizeTextIfReady:(NSString *)text {
+    if (text.length == 0) return text;
+    std::lock_guard<std::mutex> lk(_engineMutex);
+    if (!_g2p) {
+        NSString *dictPath = [[VieNeuEngine modelDirectory] stringByAppendingPathComponent:@"sea_g2p.bin"];
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:dictPath error:nil];
+        if (!attrs || [attrs fileSize] < 1024) return text;
+        _g2p = sea_g2p_open(dictPath.UTF8String);
+        if (!_g2p) return text;
+    }
+    char *norm = sea_g2p_normalize(_g2p, text.UTF8String ?: "", 1);
+    if (!norm) return text;
+    NSString *res = [NSString stringWithUTF8String:norm] ?: text;
+    sea_g2p_string_free(norm);
+    return res;
+}
+
 - (BOOL)synthesizeText:(NSString *)text
                voiceId:(NSString *)voiceId
             outWavData:(NSData * _Nullable __autoreleasing *)outWav
