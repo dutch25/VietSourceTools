@@ -9,7 +9,7 @@
   "packages": [
     {
       "name": "VietSourceTools",
-      "version": "2.0.2",
+      "version": "2.0.3",
       "identifier": "com.dutch25.vietsourcetools",
       "bundleIdentifier": "com.dutch25.vietsourcetools",
       "author": "Dutch25",
@@ -17,11 +17,11 @@
       "date": "2026-12-31",
       "description": "TTS Mini Player (VieNeu-TTS v3 Offline + Google TTS with sea-g2p normalize), Sentence Highlight, 19 Ambient Themes & Auto-Scroll for Paperback.",
       "localizedDescription": "TTS Mini Player (VieNeu-TTS v3 Offline + Google TTS with sea-g2p normalize), Sentence Highlight, 19 Ambient Themes & Auto-Scroll for Paperback.",
-      "file_url": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.2/VietSourceTools.dylib",
-      "downloadURL": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.2/VietSourceTools.dylib",
-      "fileURL": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.2/VietSourceTools.dylib",
+      "file_url": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.3/VietSourceTools.dylib",
+      "downloadURL": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.3/VietSourceTools.dylib",
+      "fileURL": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.3/VietSourceTools.dylib",
       "fileType": "dylib",
-      "size": 31621584,
+      "size": 31622336,
       "targetApplication": "com.faizan.paperback"
     }
   ]

@@ -1,6 +1,7 @@
 #import "VieNeuEngine.h"
 #include "sea_g2p.h"
 #include <onnxruntime_cxx_api.h>
+#include <Accelerate/Accelerate.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -791,7 +792,7 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
         Ort::SessionOptions so;
         so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         so.SetInterOpNumThreads(1);
-        so.SetIntraOpNumThreads(3);
+        so.SetIntraOpNumThreads(2);
         so.AddConfigEntry("session.intra_op.allow_spinning", "0");
 
         auto mkSess = [&](NSString *fname) {
@@ -813,23 +814,18 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
 
 - (std::vector<float>)computeAnchor:(const std::vector<float> &)spkEmb {
     int64_t H = _hidden;
-    std::vector<float> v((size_t)H, 0.0f);
-    for (int64_t i = 0; i < H; i++) {
-        float sum = _xvecB[(size_t)i];
-        const float *wRow = &_xvecW[(size_t)i * (size_t)_spkDim];
-        for (int64_t j = 0; j < _spkDim; j++) sum += spkEmb[(size_t)j] * wRow[(size_t)j];
-        v[(size_t)i] = sum;
-    }
-    double mean = 0.0;
-    for (float x : v) mean += x;
-    mean /= (double)H;
-    double var = 0.0;
-    for (float x : v) { double d = x - mean; var += d * d; }
-    var /= (double)H;
-    float invStd = 1.0f / sqrtf((float)var + _xvecLnEps);
-    for (int64_t i = 0; i < H; i++) {
-        v[(size_t)i] = ((v[(size_t)i] - (float)mean) * invStd) * _xvecLnW[(size_t)i] + _xvecLnB[(size_t)i];
-    }
+    std::vector<float> v = _xvecB;
+    cblas_sgemv(CblasRowMajor, CblasNoTrans, (int)H, (int)_spkDim,
+                1.0f, _xvecW.data(), (int)_spkDim, spkEmb.data(), 1, 1.0f, v.data(), 1);
+    float mean = 0.0f;
+    vDSP_meanv(v.data(), 1, &mean, (vDSP_Length)H);
+    float negMean = -mean;
+    vDSP_vsadd(v.data(), 1, &negMean, v.data(), 1, (vDSP_Length)H);
+    float sumSq = 0.0f;
+    vDSP_svesq(v.data(), 1, &sumSq, (vDSP_Length)H);
+    float invStd = 1.0f / sqrtf(sumSq / (float)H + _xvecLnEps);
+    vDSP_vsmul(v.data(), 1, &invStd, v.data(), 1, (vDSP_Length)H);
+    vDSP_vma(v.data(), 1, _xvecLnW.data(), 1, _xvecLnB.data(), 1, v.data(), 1, (vDSP_Length)H);
     return v;
 }
 
@@ -1017,25 +1013,33 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
             acOutNames.push_back(acOutPtrs.back().get());
         }
 
-        int64_t maxNewFrames = std::min<int64_t>(260, 14 + (int64_t)(phonemes.length * 2));
+        int64_t maxNewFrames = std::min<int64_t>(220, 12 + (int64_t)(phonemes.length * 1.6));
         std::vector<std::vector<int64_t>> repHist((size_t)_nVq);
         const size_t repWindow = 16;
         std::vector<int32_t> allCodes;
         allCodes.reserve((size_t)maxNewFrames * (size_t)_nVq);
 
         std::vector<float> logitsBuf((size_t)std::max(_audioVocab, _textVocab));
+        std::vector<float> tok2((size_t)(2 * _hidden));
+        std::vector<float> tok1((size_t)_hidden);
+        std::vector<float> stepEmb((size_t)_hidden);
+        std::vector<int64_t> frameCodes((size_t)_nVq);
+        std::vector<int64_t> slotRow((size_t)cols, _audioPad);
+        std::vector<int64_t> tok2Shape = {1, 2, _hidden};
+        std::vector<int64_t> tok1Shape = {1, 1, _hidden};
+        std::vector<int64_t> pos2Shape = {1, 2};
+        std::vector<int64_t> pos1Shape = {1, 1};
+        std::vector<int64_t> embShape = {1, 1, _hidden};
+        std::vector<int64_t> emptyKVShape = {1, _nHloc, 0, _hdloc};
+        int64_t pos2[2] = {0, 1};
 
         for (int64_t step = 0; step < maxNewFrames; step++) {
             // ── Acoustic frame ──
-            std::vector<float> tok2((size_t)(2 * _hidden));
             memcpy(tok2.data(), h.data(), (size_t)_hidden * sizeof(float));
             memcpy(tok2.data() + _hidden, &_textEmb[(size_t)_sgs * (size_t)_hidden], (size_t)_hidden * sizeof(float));
-            std::vector<int64_t> tok2Shape = {1, 2, _hidden};
-            int64_t pos2[2] = {0, 1};
-            std::vector<int64_t> pos2Shape = {1, 2};
-            std::vector<int64_t> emptyKVShape = {1, _nHloc, 0, _hdloc};
 
             std::vector<Ort::Value> acIns;
+            acIns.reserve((size_t)(2 + 2 * _Lloc));
             acIns.push_back(Ort::Value::CreateTensor<float>(memInfo, tok2.data(), tok2.size(), tok2Shape.data(), 3));
             acIns.push_back(Ort::Value::CreateTensor<int64_t>(memInfo, pos2, 2, pos2Shape.data(), 2));
             for (int64_t i = 0; i < 2 * _Lloc; i++) {
@@ -1044,24 +1048,15 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
             auto acOut = _sessAcoustic->Run(Ort::RunOptions{nullptr}, acInNames.data(), acIns.data(), acIns.size(), acOutNames.data(), acOutNames.size());
 
             const float *acHid = acOut[0].GetTensorData<float>(); // (1, 2, H)
-            // Check EOS on slot0
-            for (int64_t v = 0; v < _textVocab; v++) {
-                float s = 0.0f;
-                const float *tv = &_textEmb[(size_t)v * (size_t)_hidden];
-                for (int64_t i = 0; i < _hidden; i++) s += acHid[i] * tv[i];
-                logitsBuf[(size_t)v] = s;
-            }
+            // Check EOS on slot0 via Accelerate BLAS
+            cblas_sgemv(CblasRowMajor, CblasNoTrans, (int)_textVocab, (int)_hidden,
+                        1.0f, _textEmb.data(), (int)_hidden, acHid, 1, 0.0f, logitsBuf.data(), 1);
             int64_t eosPred = (int64_t)(std::max_element(logitsBuf.begin(), logitsBuf.begin() + _textVocab) - logitsBuf.begin());
 
-            std::vector<int64_t> frameCodes((size_t)_nVq);
             auto sampleCh = [&](int64_t ch, const float *vec) -> int64_t {
                 size_t chBase = (size_t)ch * (size_t)_audioVocab * (size_t)_hidden;
-                for (int64_t v = 0; v < _audioVocab; v++) {
-                    float s = 0.0f;
-                    const float *av = &_audioEmb[chBase + (size_t)v * (size_t)_hidden];
-                    for (int64_t i = 0; i < _hidden; i++) s += vec[i] * av[i];
-                    logitsBuf[(size_t)v] = s;
-                }
+                cblas_sgemv(CblasRowMajor, CblasNoTrans, (int)_audioVocab, (int)_hidden,
+                            1.0f, _audioEmb.data() + chBase, (int)_hidden, vec, 1, 0.0f, logitsBuf.data(), 1);
                 int64_t c = [self sampleLogits:logitsBuf.data() vocabSize:_audioVocab temp:0.8f topK:25 topP:0.95f repPen:1.2f prev:repHist[(size_t)ch]];
                 repHist[(size_t)ch].push_back(c);
                 if (repHist[(size_t)ch].size() > repWindow) repHist[(size_t)ch].erase(repHist[(size_t)ch].begin());
@@ -1075,12 +1070,11 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
 
             for (int64_t ch = 1; ch < _nVq; ch++) {
                 size_t prevBase = (size_t)(ch - 1) * (size_t)_audioVocab * (size_t)_hidden + (size_t)frameCodes[(size_t)(ch - 1)] * (size_t)_hidden;
-                std::vector<float> tok1(_audioEmb.begin() + prevBase, _audioEmb.begin() + prevBase + (size_t)_hidden);
-                std::vector<int64_t> tok1Shape = {1, 1, _hidden};
+                memcpy(tok1.data(), _audioEmb.data() + prevBase, (size_t)_hidden * sizeof(float));
                 int64_t pos1 = ch + 1;
-                std::vector<int64_t> pos1Shape = {1, 1};
 
                 std::vector<Ort::Value> stepIns;
+                stepIns.reserve((size_t)(2 + 2 * _Lloc));
                 stepIns.push_back(Ort::Value::CreateTensor<float>(memInfo, tok1.data(), tok1.size(), tok1Shape.data(), 3));
                 stepIns.push_back(Ort::Value::CreateTensor<int64_t>(memInfo, &pos1, 1, pos1Shape.data(), 2));
                 for (int64_t i = 0; i < _Lloc; i++) stepIns.push_back(std::move(acPk[(size_t)i]));
@@ -1097,18 +1091,16 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
             if (eosPred == _eosSpeech) break;
 
             // ── Backbone decode step ──
-            std::vector<int64_t> slotRow((size_t)cols, _audioPad);
+            std::fill(slotRow.begin(), slotRow.end(), _audioPad);
             slotRow[0] = _sgs;
             for (int64_t c = 0; c < _nVq; c++) slotRow[1 + (size_t)c] = frameCodes[(size_t)c];
-            std::vector<float> stepEmb((size_t)_hidden);
             [self embedRow:slotRow.data() anchor:anchor outPtr:stepEmb.data()];
 
-            std::vector<int64_t> embShape = {1, 1, _hidden};
             int64_t decPos = T + step;
-            std::vector<int64_t> decPosShape = {1, 1};
             std::vector<Ort::Value> decIns;
+            decIns.reserve((size_t)(2 + 2 * _L));
             decIns.push_back(Ort::Value::CreateTensor<float>(memInfo, stepEmb.data(), stepEmb.size(), embShape.data(), 3));
-            decIns.push_back(Ort::Value::CreateTensor<int64_t>(memInfo, &decPos, 1, decPosShape.data(), 2));
+            decIns.push_back(Ort::Value::CreateTensor<int64_t>(memInfo, &decPos, 1, pos1Shape.data(), 2));
             for (int64_t i = 0; i < _L; i++) decIns.push_back(std::move(pastK[(size_t)i]));
             for (int64_t i = 0; i < _L; i++) decIns.push_back(std::move(pastV[(size_t)i]));
 

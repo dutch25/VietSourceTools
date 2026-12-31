@@ -67,6 +67,14 @@
 // TTS Engines & Voices
 @property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
+@property (nonatomic, strong) AVAudioEngine *ttsEngine;
+@property (nonatomic, strong) AVAudioPlayerNode *ttsPlayerNode;
+@property (nonatomic, strong) AVAudioUnitTimePitch *ttsPitchNode;
+@property (nonatomic, strong) AVAudioFile *curAudioFile;
+@property (nonatomic, assign) NSTimeInterval curAudioDuration;
+@property (nonatomic, strong) NSDate *curAudioStartDate;
+@property (nonatomic, assign) NSTimeInterval curAudioPausedOffset;
+@property (nonatomic, assign) NSUInteger enginePlaySerial;
 @property (nonatomic, strong) AVAudioPlayer *keepAlivePlayer;
 @property (nonatomic, strong) AVPlayer *customBgPlayer;
 @property (nonatomic, assign) NSInteger bgTheme; // 0=Off, 1=Rain, 2=Ancient, 3=Piano, 4=Ocean, 5=Fire, 6=CustomURL
@@ -1369,20 +1377,10 @@
         [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
         [self fetchVieNeuTTSForIndex:self.currentChunk token:tok completion:^(NSData *wav, NSString *errMsg) {
             if (tok != self.sessionToken || self.isPaused) return;
-            if (wav) {
-                NSError *err = nil;
-                self.audioPlayer = [[AVAudioPlayer alloc] initWithData:wav error:&err];
-                if (self.audioPlayer && !err) {
-                    self.audioPlayer.delegate = self;
-                    self.audioPlayer.enableRate = YES;
-                    self.audioPlayer.rate = self.speedMultiplier;
-                    self.audioPlayer.volume = self.ttsVolume;
-                    [self.audioPlayer prepareToPlay];
-                    [self.audioPlayer play];
-                    [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
-                    [self fetchVieNeuTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
-                    return;
-                }
+            if (wav && [self playAudioData:wav ext:@"wav" token:tok]) {
+                [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
+                [self fetchVieNeuTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
+                return;
             }
             if (self.fallbackToOfflineEnabled) {
                 [self speakChunkOffline:self.currentChunk];
@@ -1394,21 +1392,11 @@
         [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
         [self fetchGoogleTTSForIndex:self.currentChunk token:tok completion:^(NSData *mp3) {
             if (tok != self.sessionToken || self.isPaused) return;
-            if (mp3) {
-                NSError *err = nil;
-                self.audioPlayer = [[AVAudioPlayer alloc] initWithData:mp3 error:&err];
-                if (self.audioPlayer && !err) {
-                    self.audioPlayer.delegate = self;
-                    self.audioPlayer.enableRate = YES;
-                    self.audioPlayer.rate = self.speedMultiplier;
-                    self.audioPlayer.volume = self.ttsVolume;
-                    [self.audioPlayer prepareToPlay];
-                    [self.audioPlayer play];
-                    [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
-                    [self fetchGoogleTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
-                    [self fetchGoogleTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
-                    return;
-                }
+            if (mp3 && [self playAudioData:mp3 ext:@"mp3" token:tok]) {
+                [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
+                [self fetchGoogleTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
+                [self fetchGoogleTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
+                return;
             }
             if (self.fallbackToOfflineEnabled) {
                 [self speakChunkOffline:self.currentChunk];
@@ -1467,6 +1455,80 @@
 
 #pragma mark - Delegates
 
+- (BOOL)playAudioData:(NSData *)data ext:(NSString *)ext token:(NSUInteger)tok {
+    if (data.length < 44) return NO;
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"vstts_cur.%@", ext ?: @"mp3"]];
+    if (![data writeToFile:tmpPath atomically:YES]) return NO;
+
+    NSError *err = nil;
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:tmpPath] error:&err];
+    if (file && !err && file.length > 0) {
+        if (!self.ttsEngine) {
+            self.ttsEngine = [[AVAudioEngine alloc] init];
+            self.ttsPlayerNode = [[AVAudioPlayerNode alloc] init];
+            self.ttsPitchNode = [[AVAudioUnitTimePitch alloc] init];
+            [self.ttsEngine attachNode:self.ttsPlayerNode];
+            [self.ttsEngine attachNode:self.ttsPitchNode];
+            [self.ttsEngine connect:self.ttsPlayerNode to:self.ttsPitchNode format:nil];
+            [self.ttsEngine connect:self.ttsPitchNode to:self.ttsEngine.mainMixerNode format:nil];
+        }
+        [self.ttsPlayerNode stop];
+        self.ttsPitchNode.rate = self.speedMultiplier;
+        self.ttsPitchNode.pitch = 1200.0f * log2f(MAX(0.5f, self.pitchMultiplier));
+        self.ttsEngine.mainMixerNode.outputVolume = self.ttsVolume;
+
+        if (!self.ttsEngine.isRunning) {
+            NSError *startErr = nil;
+            [self.ttsEngine startAndReturnError:&startErr];
+            if (startErr) goto fallback_player;
+        }
+
+        self.curAudioFile = file;
+        self.curAudioDuration = (double)file.length / MAX(1.0, file.processingFormat.sampleRate);
+        self.curAudioStartDate = [NSDate date];
+        self.curAudioPausedOffset = 0.0;
+        NSUInteger playId = ++self.enginePlaySerial;
+        __weak typeof(self) weakSelf = self;
+        [self.ttsPlayerNode scheduleFile:file atTime:nil completionHandler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!weakSelf || playId != weakSelf.enginePlaySerial || tok != weakSelf.sessionToken) return;
+                if (!weakSelf.isPlaying || weakSelf.isPaused) return;
+                weakSelf.currentChunk++;
+                [weakSelf playCurrentChunk];
+            });
+        }];
+        [self.ttsPlayerNode play];
+        return YES;
+    }
+
+fallback_player:
+    self.audioPlayer = [[AVAudioPlayer alloc] initWithData:data error:&err];
+    if (self.audioPlayer && !err) {
+        self.audioPlayer.delegate = self;
+        self.audioPlayer.enableRate = YES;
+        self.audioPlayer.rate = self.speedMultiplier;
+        self.audioPlayer.volume = self.ttsVolume;
+        [self.audioPlayer prepareToPlay];
+        [self.audioPlayer play];
+        return YES;
+    }
+    return NO;
+}
+
+- (NSTimeInterval)currentPlaybackElapsed {
+    if (self.audioPlayer) return self.audioPlayer.currentTime;
+    if (self.ttsPlayerNode && self.curAudioStartDate) {
+        if (self.isPaused) return self.curAudioPausedOffset;
+        return (self.curAudioPausedOffset + [[NSDate date] timeIntervalSinceDate:self.curAudioStartDate]) * self.speedMultiplier;
+    }
+    return 0.0;
+}
+
+- (NSTimeInterval)currentPlaybackDuration {
+    if (self.audioPlayer) return self.audioPlayer.duration;
+    return self.curAudioDuration;
+}
+
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
     if (!self.isPlaying || self.isPaused) return;
     self.currentChunk++;
@@ -1491,7 +1553,12 @@
         if (!self.listenSessionStart) self.listenSessionStart = [NSDate date];
         [self startListenUiTimer];
         if (self.keepScreenOn) [UIApplication sharedApplication].idleTimerDisabled = YES;
-        if (self.audioPlayer) {
+        if (self.ttsPlayerNode && self.curAudioFile) {
+            if (!self.ttsEngine.isRunning) [self.ttsEngine startAndReturnError:nil];
+            self.curAudioStartDate = [NSDate date];
+            [self.ttsPlayerNode play];
+            [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
+        } else if (self.audioPlayer) {
             [self.audioPlayer play];
             [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
         } else if (self.synthesizer.isPaused) {
@@ -1509,6 +1576,13 @@
             self.listenSessionStart = nil;
         }
         [UIApplication sharedApplication].idleTimerDisabled = NO;
+        if (self.ttsPlayerNode && self.ttsPlayerNode.isPlaying) {
+            if (self.curAudioStartDate) {
+                self.curAudioPausedOffset += [[NSDate date] timeIntervalSinceDate:self.curAudioStartDate];
+                self.curAudioStartDate = nil;
+            }
+            [self.ttsPlayerNode pause];
+        }
         if (self.audioPlayer.isPlaying) [self.audioPlayer pause];
         if (self.synthesizer.isSpeaking) [self.synthesizer pauseSpeakingAtBoundary:AVSpeechBoundaryWord];
         [self updateMiniPlayerUIWithState:@"Tạm dừng" dotColor:[UIColor systemOrangeColor]];
@@ -1540,6 +1614,7 @@
     else self.speedMultiplier = 1.0f;
 
     [[NSUserDefaults standardUserDefaults] setFloat:self.speedMultiplier forKey:@"VSToolsSpeed"];
+    if (self.ttsPitchNode) self.ttsPitchNode.rate = self.speedMultiplier;
     if (self.audioPlayer) self.audioPlayer.rate = self.speedMultiplier;
     [self updateMiniPlayerUIWithState:(self.isPaused ? @"Tạm dừng" : @"Đang đọc")
                              dotColor:(self.isPaused ? [UIColor systemOrangeColor] : [UIColor systemGreenColor])];
@@ -1794,6 +1869,9 @@
 
 - (void)volumeChanged:(UISlider *)sender {
     self.ttsVolume = sender.value;
+    if (self.ttsEngine) {
+        self.ttsEngine.mainMixerNode.outputVolume = self.ttsVolume;
+    }
     if (self.audioPlayer) {
         self.audioPlayer.volume = self.ttsVolume;
     }
@@ -1817,10 +1895,17 @@
 
 - (void)stopAudioOnly {
     self.sessionToken++;
+    self.enginePlaySerial++;
     for (NSURLSessionTask *t in [self.activeTasks allObjects]) {
         [t cancel];
     }
     [self.activeTasks removeAllObjects];
+    if (self.ttsPlayerNode) {
+        [self.ttsPlayerNode stop];
+    }
+    self.curAudioFile = nil;
+    self.curAudioDuration = 0.0;
+    self.curAudioStartDate = nil;
     if (self.audioPlayer) {
         self.audioPlayer.delegate = nil;
         [self.audioPlayer stop];
@@ -1932,8 +2017,8 @@
     info[MPMediaItemPropertyTitle] = [snip substringToIndex:MIN((NSUInteger)60, snip.length)];
     info[MPMediaItemPropertyArtist] = [NSString stringWithFormat:@"VietSource · %@ (%ld/%lu)",
                                        self.selectedVoiceTitle ?: @"TTS", (long)(self.currentChunk + 1), (unsigned long)self.chunks.count];
-    NSTimeInterval dur = self.audioPlayer ? self.audioPlayer.duration : 10.0;
-    NSTimeInterval cur = self.audioPlayer ? self.audioPlayer.currentTime : 0.0;
+    NSTimeInterval dur = [self currentPlaybackDuration] > 0.1 ? [self currentPlaybackDuration] : 10.0;
+    NSTimeInterval cur = [self currentPlaybackElapsed];
     info[MPMediaItemPropertyPlaybackDuration] = @(MAX(1.0, dur));
     info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(cur);
     info[MPNowPlayingInfoPropertyPlaybackRate] = self.isPaused ? @0.0 : @(self.speedMultiplier);
@@ -2147,8 +2232,9 @@
 - (void)updateHighlightSweepProgress {
     if (!self.highlightEnabled || self.isPaused || !self.isPlaying || self.highlightLineRects.count == 0) return;
     CGFloat progress = 0.0;
-    if (self.audioPlayer && self.audioPlayer.duration > 0.1) {
-        progress = fmax(0.0, fmin(1.0, self.audioPlayer.currentTime / self.audioPlayer.duration));
+    NSTimeInterval dur = [self currentPlaybackDuration];
+    if (dur > 0.1) {
+        progress = fmax(0.0, fmin(1.0, [self currentPlaybackElapsed] / dur));
     } else if (self.chunkSpeakStartTime && self.chunkEstimatedDuration > 0.1) {
         NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:self.chunkSpeakStartTime];
         progress = fmax(0.0, fmin(1.0, elapsed / self.chunkEstimatedDuration));
@@ -2336,8 +2422,11 @@
 
 - (void)pitchChanged:(UISlider *)sender {
     self.pitchMultiplier = sender.value;
-    self.pitchLabel.text = [NSString stringWithFormat:@"🎵 Cao độ: %.2fx", self.pitchMultiplier];
-    [self.audioCache removeAllObjects];
+    BOOL en = [self isEnglishUI];
+    self.pitchLabel.text = [NSString stringWithFormat:(en ? @"🎵 Pitch: %.2fx" : @"🎵 Cao độ: %.2fx"), self.pitchMultiplier];
+    if (self.ttsPitchNode) {
+        self.ttsPitchNode.pitch = 1200.0f * log2f(MAX(0.5f, self.pitchMultiplier));
+    }
 }
 
 - (void)extraSliderChanged:(UISlider *)sender {
