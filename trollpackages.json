@@ -1,0 +1,17 @@
+{
+  "repository_name": "VietSourceTools",
+  "repository_description": "TTS Mini Player (VieNeu-TTS v3 Offline & Google TTS), Sentence Highlight, 19 Ambient Themes & Auto-Scroll for Paperback.",
+  "author": "Dutch25",
+  "apps": [
+    {
+      "name": "VietSourceTools",
+      "bundleIdentifier": "com.faizan.paperback",
+      "developerName": "Dutch25",
+      "version": "2.0.1",
+      "versionDate": "2026-12-31",
+      "versionDescription": "Offline VieNeu-TTS v3 Turbo (ONNX + sea-g2p + MOSS-Nano), Google TTS auto-retry, sentence highlight, 19 ambient themes, auto-scroll.",
+      "downloadURL": "https://github.com/dutch25/VietSourceTools/releases/download/v2.0.1/VietSourceTools.dylib",
+      "localizedDescription": "Lightweight .dylib addon for Paperback iOS adding TTS Mini Player, Offline VieNeu-TTS v3, Sentence Highlight, and 19 Ambient Themes."
+    }
+  ]
+}
