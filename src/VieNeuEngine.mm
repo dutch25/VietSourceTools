@@ -791,9 +791,11 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
         _ortEnv = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "VietSourceVieNeu");
         Ort::SessionOptions so;
         so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        so.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
         so.SetInterOpNumThreads(1);
         so.SetIntraOpNumThreads(2);
         so.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        so.AddConfigEntry("session.set_denormal_as_zero", "1");
 
         auto mkSess = [&](NSString *fname) {
             NSString *fp = [dir stringByAppendingPathComponent:fname];

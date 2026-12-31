@@ -618,7 +618,7 @@
         stats[@"lbl"] = @([stats[@"lbl"] integerValue] + 1);
         UILabel *lbl = (UILabel *)view;
         NSString *t = (lbl.text.length > 0 ? lbl.text : lbl.attributedText.string);
-        [self appendCandidateText:t minLen:18 toChunks:chunks seen:seen];
+        [self appendCandidateText:t minLen:2 toChunks:chunks seen:seen];
     } else {
         NSString *acc = view.accessibilityLabel;
         if (acc.length > 0) {
@@ -651,7 +651,8 @@
     if (t.length < minLen) return;
     if ([t isEqualToString:@"VS"] || [t hasSuffix:@"%"]) return;
     if ([t hasPrefix:@"Vol. TBA"] || [t hasPrefix:@"Vol. "]) return;
-    if ([seen containsObject:t]) return;
+    if ([chunks.lastObject isEqualToString:t]) return;
+    if (t.length >= 40 && [seen containsObject:t]) return;
     [seen addObject:t];
     [chunks addObject:t];
 }
@@ -986,11 +987,12 @@
         }
     } else if (self.lastSpokenTail.count > 0) {
         NSInteger matchedEnd = -1;
+        NSInteger searchLimit = MIN((NSInteger)self.chunks.count, MAX((NSInteger)8, (NSInteger)llround((double)self.chunks.count * 0.65)));
         for (NSInteger t = (NSInteger)self.lastSpokenTail.count - 1; t >= 0 && matchedEnd < 0; t--) {
             NSString *spoken = self.lastSpokenTail[t];
             if (spoken.length < 16) continue;
             NSString *tailNeedle = [spoken substringFromIndex:(spoken.length > 28 ? spoken.length - 28 : 0)];
-            for (NSInteger i = 0; i < (NSInteger)self.chunks.count; i++) {
+            for (NSInteger i = 0; i < searchLimit; i++) {
                 if ([self.chunks[i] isEqualToString:spoken] || [self.chunks[i] containsString:tailNeedle]) {
                     matchedEnd = i;
                     break;
@@ -1380,6 +1382,7 @@
             if (wav && [self playAudioData:wav ext:@"wav" token:tok]) {
                 [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
                 [self fetchVieNeuTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
+                [self fetchVieNeuTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
                 return;
             }
             if (self.fallbackToOfflineEnabled) {
@@ -1489,7 +1492,10 @@
         self.curAudioPausedOffset = 0.0;
         NSUInteger playId = ++self.enginePlaySerial;
         __weak typeof(self) weakSelf = self;
-        [self.ttsPlayerNode scheduleFile:file atTime:nil completionHandler:^{
+        [self.ttsPlayerNode scheduleFile:file
+                                  atTime:nil
+                  completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+                       completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!weakSelf || playId != weakSelf.enginePlaySerial || tok != weakSelf.sessionToken) return;
                 if (!weakSelf.isPlaying || weakSelf.isPaused) return;
