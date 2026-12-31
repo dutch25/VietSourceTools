@@ -104,8 +104,6 @@
 @property (nonatomic, assign) uint64_t prevCpuTotalTime;
 @property (nonatomic, strong) NSDate *prevCpuSampleDate;
 @property (nonatomic, assign) double cachedCpuPercent;
-@property (nonatomic, strong) NSTimer *readerCheckTimer;
-@property (nonatomic, assign) BOOL userHidFloatingBtn;
 @property (nonatomic, strong) NSDate *listenSessionStart;
 @property (nonatomic, assign) NSTimeInterval listenAccumulatedSec;
 @property (nonatomic, assign) NSInteger pagesReadCount;
@@ -304,14 +302,6 @@
     self.overlayWindow = ov;
     self.floatingBtn = btn;
     [self attachToggleGestureToAppWindows];
-    [self updateReaderVisibility];
-
-    __weak typeof(self) weakSelf = self;
-    self.readerCheckTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
-        if (!weakSelf || weakSelf.isInBackground) return;
-        [weakSelf updateReaderVisibility];
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:self.readerCheckTimer forMode:NSRunLoopCommonModes];
 }
 
 - (UIView *)makeStepperBoxWithFrame:(CGRect)frame
@@ -706,75 +696,6 @@
         self.floatingBtn.center = c;
     }
     [self attachToggleGestureToAppWindows];
-    [self updateReaderVisibility];
-}
-
-- (BOOL)scanViewForNovelReader:(UIView *)view inWindow:(UIWindow *)win {
-    if (!view || view.hidden || view.alpha < 0.05) return NO;
-    if ([view isKindOfClass:[UITextView class]]) {
-        UITextView *tv = (UITextView *)view;
-        if (!tv.editable && tv.text.length >= 40 && tv.bounds.size.height >= 140.0) {
-            return YES;
-        }
-    }
-    if ([view isKindOfClass:[WKWebView class]]) {
-        if (view.bounds.size.height >= 200.0 && view.bounds.size.width >= 200.0) {
-            return YES;
-        }
-    }
-    if ([view isKindOfClass:[UIScrollView class]] &&
-        ![view isKindOfClass:[UITableView class]] &&
-        ![view isKindOfClass:[UICollectionView class]]) {
-        if (view.bounds.size.height >= 240.0 && view.bounds.size.width >= 200.0) {
-            for (UIView *sub in view.subviews) {
-                if ([sub isKindOfClass:[UILabel class]] && !sub.hidden && ((UILabel *)sub).text.length >= 100) {
-                    return YES;
-                }
-            }
-        }
-    }
-    for (UIView *sub in view.subviews) {
-        if ([self scanViewForNovelReader:sub inWindow:win]) return YES;
-    }
-    return NO;
-}
-
-- (BOOL)isNovelReaderActive {
-    UIWindow *appWin = [self appContentWindow];
-    if (!appWin) return NO;
-    UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
-    while (topVC.presentingViewController &&
-           (topVC.modalPresentationStyle == UIModalPresentationPopover ||
-            topVC.modalPresentationStyle == UIModalPresentationFormSheet ||
-            topVC.modalPresentationStyle == UIModalPresentationPageSheet ||
-            [topVC isKindOfClass:[UIAlertController class]])) {
-        topVC = topVC.presentingViewController;
-    }
-    if (!topVC) return NO;
-    NSString *vcName = NSStringFromClass([topVC class]) ?: @"";
-    if ([vcName rangeOfString:@"ImageReader" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [vcName rangeOfString:@"MangaReader" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        return NO;
-    }
-    UIView *scanRoot = topVC.view ?: appWin;
-    return [self scanViewForNovelReader:scanRoot inWindow:appWin];
-}
-
-- (void)updateReaderVisibility {
-    if (!self.floatingBtn) return;
-    BOOL inNovel = [self isNovelReaderActive];
-    BOOL shouldShow = inNovel || self.isPlaying;
-    if (shouldShow) {
-        if (self.floatingBtn.hidden && !self.userHidFloatingBtn) {
-            self.floatingBtn.hidden = NO;
-        }
-    } else {
-        self.floatingBtn.hidden = YES;
-        if (self.miniPlayer && !self.miniPlayer.hidden) {
-            self.miniPlayer.hidden = YES;
-        }
-        self.userHidFloatingBtn = NO;
-    }
 }
 
 - (void)handleDragBtn:(UIPanGestureRecognizer *)pan {
@@ -802,9 +723,7 @@
 }
 
 - (void)toggleButton {
-    if (![self isNovelReaderActive] && !self.isPlaying) return;
     self.floatingBtn.hidden = !self.floatingBtn.hidden;
-    self.userHidFloatingBtn = self.floatingBtn.hidden;
     [self bringToFrontIfNeeded];
 }
 
@@ -1145,7 +1064,6 @@
 
 - (void)handleLongPressRead:(UILongPressGestureRecognizer *)lp {
     if (lp.state != UIGestureRecognizerStateBegan) return;
-    if (![self isNovelReaderActive]) return;
     UIWindow *appWin = [self appContentWindow];
     if (!appWin) return;
     CGPoint ptInWin = [lp locationInView:appWin];
@@ -3195,10 +3113,6 @@ fallback_player:
 }
 
 - (void)showMenu {
-    if (![self isNovelReaderActive] && !self.isPlaying) {
-        [self updateReaderVisibility];
-        return;
-    }
     if (!self.miniPlayer.hidden) {
         [self minimizePlayerTapped];
         return;
