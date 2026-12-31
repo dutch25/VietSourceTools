@@ -8,7 +8,7 @@ Lightweight `.dylib` addon (`arm64`, iOS `14.0+`) for **Paperback** — adds a f
 
 | Compact | Expanded |
 | :---: | :---: |
-| <img src="assets/preview-compact.jpg" width="260" alt="Compact Mini Player"> | <img src="assets/preview-expanded.jpg" width="260" alt="Expanded Mini Player"> |
+| <img src="assets/preview-compact.jpg?v=2.1.6" width="260" alt="Compact Mini Player"> | <img src="assets/preview-expanded.jpg?v=2.1.6" width="260" alt="Expanded Mini Player"> |
 
 ---
 
