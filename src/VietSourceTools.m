@@ -63,6 +63,8 @@
 @property (nonatomic, strong) UISlider *volumeSlider;
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isMinimized;
+@property (nonatomic, assign) CGPoint pageStartScrollOffset;
+@property (nonatomic, assign) BOOL hasPageStartScrollOffset;
 
 // TTS Engines & Voices
 @property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
@@ -1028,6 +1030,11 @@
     [self startListenUiTimer];
     self.lastPageSignature = [cleaned substringToIndex:MIN((NSUInteger)80, cleaned.length)];
     [self.visitedPageSignatures addObject:self.lastPageSignature];
+    UIWindow *curWin = [self appContentWindow];
+    UIView *curRoot = curWin ? ([self topViewControllerFrom:curWin.rootViewController].view ?: curWin) : nil;
+    UIScrollView *curSV = curRoot ? [self primaryReaderScrollViewInRoot:curRoot] : nil;
+    self.hasPageStartScrollOffset = (curSV != nil);
+    if (curSV) self.pageStartScrollOffset = curSV.contentOffset;
     self.currentChunk = startIdx;
     self.isPlaying = YES;
     self.isPaused = NO;
@@ -1231,6 +1238,22 @@
     }
 }
 
+- (UIScrollView *)primaryReaderScrollViewInRoot:(UIView *)scanRoot {
+    if (!scanRoot) return nil;
+    NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
+    [self findScrollViewsInView:scanRoot out:scrolls];
+    UIScrollView *bestScroll = nil;
+    CGFloat bestArea = 0;
+    for (UIScrollView *sv in scrolls) {
+        CGFloat area = sv.bounds.size.width * sv.bounds.size.height;
+        if (area > bestArea && (sv.contentSize.width > sv.bounds.size.width + 20 || sv.contentSize.height > sv.bounds.size.height + 20)) {
+            bestArea = area;
+            bestScroll = sv;
+        }
+    }
+    return bestScroll;
+}
+
 - (void)autoAdvancePageAndContinue {
     if (!self.autoTurnPage || !self.isPlaying || self.isPaused) {
         [self stopInternalOnly];
@@ -1248,24 +1271,19 @@
         topVC = topVC.presentingViewController;
     }
     UIView *scanRoot = topVC.view ?: appWin;
-
-    NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
-    [self findScrollViewsInView:scanRoot out:scrolls];
-
-    UIScrollView *bestScroll = nil;
-    CGFloat bestArea = 0;
-    for (UIScrollView *sv in scrolls) {
-        CGFloat area = sv.bounds.size.width * sv.bounds.size.height;
-        if (area > bestArea && (sv.contentSize.width > sv.bounds.size.width + 20 || sv.contentSize.height > sv.bounds.size.height + 20)) {
-            bestArea = area;
-            bestScroll = sv;
-        }
-    }
+    UIScrollView *bestScroll = [self primaryReaderScrollViewInRoot:scanRoot];
 
     BOOL didScroll = NO;
+    BOOL userAlreadyScrolled = NO;
     if (bestScroll) {
         CGPoint off = bestScroll.contentOffset;
-        if (bestScroll.contentSize.width > bestScroll.bounds.size.width + 20) {
+        if (self.hasPageStartScrollOffset &&
+            (off.y > self.pageStartScrollOffset.y + bestScroll.bounds.size.height * 0.22 ||
+             off.x > self.pageStartScrollOffset.x + 30.0)) {
+            // User manually scrolled while TTS was finishing the previous screen; read from here instead of double-scrolling
+            didScroll = YES;
+            userAlreadyScrolled = YES;
+        } else if (bestScroll.contentSize.width > bestScroll.bounds.size.width + 20) {
             CGFloat nextX = off.x + bestScroll.bounds.size.width;
             if (nextX < bestScroll.contentSize.width - 10) {
                 [bestScroll setContentOffset:CGPointMake(nextX, off.y) animated:YES];
@@ -1290,7 +1308,8 @@
     [self updateMiniPlayerUIWithState:@"Đang lật trang" dotColor:[UIColor systemTealColor]];
     NSArray<NSString *> *prevTail = self.lastSpokenTail;
     NSUInteger tok = self.sessionToken;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    double waitSec = userAlreadyScrolled ? 0.08 : 0.75;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (tok != self.sessionToken || !self.isPlaying || self.isPaused) return;
         [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
             dispatch_async(dispatch_get_main_queue(), ^{
