@@ -4,6 +4,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <Network/Network.h>
+#import <mach/mach.h>
 #import <objc/message.h>
 #import "AmbientAudioSynth.h"
 #import "VieNeuEngine.h"
@@ -46,21 +47,28 @@
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *snippetLabel;
 @property (nonatomic, strong) UIButton *playPauseBtn;
-@property (nonatomic, strong) UIButton *speedBtn;
+@property (nonatomic, strong) UILabel *speedValueLabel;
 @property (nonatomic, strong) UIButton *voiceBtn;
 @property (nonatomic, strong) UIButton *autoBtn;
 @property (nonatomic, strong) UIButton *sleepBtn;
 @property (nonatomic, strong) UIButton *expandBtn;
 @property (nonatomic, strong) UIView *expandedPanel;
-@property (nonatomic, strong) UIButton *scrollBtn;
+@property (nonatomic, strong) UILabel *volLabel;
+@property (nonatomic, strong) UILabel *volValueLabel;
+@property (nonatomic, strong) UILabel *pitchLabel;
+@property (nonatomic, strong) UILabel *pitchValueLabel;
 @property (nonatomic, strong) UIButton *bgThemeBtn;
+@property (nonatomic, strong) UILabel *bgVolValueLabel;
+@property (nonatomic, strong) UILabel *timerLabel;
+@property (nonatomic, strong) UILabel *fbTitleLabel;
+@property (nonatomic, strong) UIButton *fbOffBtn;
+@property (nonatomic, strong) UIButton *fbIosBtn;
+@property (nonatomic, strong) UIButton *fbVieNeuBtn;
+@property (nonatomic, strong) UIButton *hlBtn;
+@property (nonatomic, strong) UIButton *awakeBtn;
 @property (nonatomic, strong) UIButton *netBtn;
 @property (nonatomic, strong) UIButton *langBtn;
-@property (nonatomic, strong) UILabel *pitchLabel;
-@property (nonatomic, strong) UISlider *pitchSlider;
-@property (nonatomic, strong) UILabel *extraLabel;
-@property (nonatomic, strong) UISlider *extraSlider;
-@property (nonatomic, strong) UISlider *volumeSlider;
+@property (nonatomic, strong) UIButton *cacheBtn;
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isMinimized;
 @property (nonatomic, assign) CGPoint pageStartScrollOffset;
@@ -90,7 +98,10 @@
 @property (nonatomic, assign) BOOL isInBackground;
 @property (nonatomic, assign) BOOL remoteConfigured;
 @property (nonatomic, assign) BOOL keepScreenOn;
-@property (nonatomic, assign) BOOL fallbackToOfflineEnabled;
+@property (nonatomic, assign) NSInteger fallbackMode; // 0=Off, 1=iOS, 2=VieNeu
+@property (nonatomic, assign) uint64_t prevCpuTotalTime;
+@property (nonatomic, strong) NSDate *prevCpuSampleDate;
+@property (nonatomic, assign) double cachedCpuPercent;
 @property (nonatomic, strong) NSDate *listenSessionStart;
 @property (nonatomic, assign) NSTimeInterval listenAccumulatedSec;
 @property (nonatomic, assign) NSInteger pagesReadCount;
@@ -153,8 +164,13 @@
         inst.keepScreenOn = kso ? [kso boolValue] : YES; // default YES while TTS is active
         id hlPref = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsHighlightEnabled"];
         inst.highlightEnabled = hlPref ? [hlPref boolValue] : YES;
-        id fbPref = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsFallbackOffline"];
-        inst.fallbackToOfflineEnabled = fbPref ? [fbPref boolValue] : YES; // default ON
+        id fbModePref = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsFallbackMode"];
+        if (fbModePref) {
+            inst.fallbackMode = [fbModePref integerValue];
+        } else {
+            id fbPref = [[NSUserDefaults standardUserDefaults] objectForKey:@"VSToolsFallbackOffline"];
+            inst.fallbackMode = (fbPref && ![fbPref boolValue]) ? 0 : 1;
+        }
         inst.autoTurnPage = YES;
         inst.chunks = [NSMutableArray array];
         inst.audioCache = [NSMutableDictionary dictionary];
@@ -286,20 +302,82 @@
     [self attachToggleGestureToAppWindows];
 }
 
+- (UIView *)makeStepperBoxWithFrame:(CGRect)frame
+                              title:(NSString *)title
+                         valueLabel:(UILabel * __autoreleasing *)outValLabel
+                         titleLabel:(UILabel * __autoreleasing *)outTitleLabel
+                        titleAction:(SEL)titleAction
+                        minusAction:(SEL)minusAction
+                         plusAction:(SEL)plusAction {
+    UIView *box = [[UIView alloc] initWithFrame:frame];
+    box.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    box.layer.cornerRadius = 10.0;
+    box.layer.borderWidth = 0.5;
+    box.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+
+    CGFloat w = frame.size.width;
+    CGFloat h = frame.size.height;
+
+    if (titleAction) {
+        UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
+        tb.frame = CGRectMake(6, 0, w - 76, h);
+        tb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        [tb setTitle:title forState:UIControlStateNormal];
+        [tb setTitleColor:[UIColor colorWithWhite:0.90 alpha:1.0] forState:UIControlStateNormal];
+        tb.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        tb.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [tb addTarget:self action:titleAction forControlEvents:UIControlEventTouchUpInside];
+        [box addSubview:tb];
+        if (outTitleLabel) *outTitleLabel = (UILabel *)tb;
+    } else {
+        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, w - 78, h)];
+        tl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        tl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+        tl.text = title;
+        [box addSubview:tl];
+        if (outTitleLabel) *outTitleLabel = tl;
+    }
+
+    UIButton *mBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    mBtn.frame = CGRectMake(w - 70, 2, 22, h - 4);
+    [mBtn setTitle:@"−" forState:UIControlStateNormal];
+    [mBtn setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
+    mBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [mBtn addTarget:self action:minusAction forControlEvents:UIControlEventTouchUpInside];
+    [box addSubview:mBtn];
+
+    UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(w - 49, 0, 28, h)];
+    vl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    vl.textColor = [UIColor whiteColor];
+    vl.textAlignment = NSTextAlignmentCenter;
+    [box addSubview:vl];
+    if (outValLabel) *outValLabel = vl;
+
+    UIButton *pBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    pBtn.frame = CGRectMake(w - 22, 2, 20, h - 4);
+    [pBtn setTitle:@"+" forState:UIControlStateNormal];
+    [pBtn setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
+    pBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [pBtn addTarget:self action:plusAction forControlEvents:UIControlEventTouchUpInside];
+    [box addSubview:pBtn];
+
+    return box;
+}
+
 - (void)buildMiniPlayerInView:(UIView *)container bounds:(CGRect)bounds {
-    CGFloat w = MIN(342.0, bounds.size.width - 18.0);
-    CGFloat h = 132.0;
+    CGFloat w = MIN(352.0, bounds.size.width - 16.0);
+    CGFloat h = 106.0;
     CGFloat x = (bounds.size.width - w) / 2.0;
-    CGFloat y = bounds.size.height - h - 42.0;
+    CGFloat y = bounds.size.height - h - 36.0;
 
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, h)];
-    card.backgroundColor = [[UIColor colorWithRed:0.09 green:0.10 blue:0.13 alpha:1.0] colorWithAlphaComponent:0.94];
-    card.layer.cornerRadius = 16.0;
+    card.backgroundColor = [[UIColor colorWithRed:0.09 green:0.10 blue:0.12 alpha:1.0] colorWithAlphaComponent:0.93];
+    card.layer.cornerRadius = 18.0;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.14].CGColor;
+    card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.13].CGColor;
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.45;
-    card.layer.shadowRadius = 12.0;
+    card.layer.shadowRadius = 14.0;
     card.layer.shadowOffset = CGSizeMake(0, 4);
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     card.hidden = YES;
@@ -307,163 +385,232 @@
     UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDragPlayer:)];
     [card addGestureRecognizer:drag];
 
-    // Top status bar
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(14, 14, 8, 8)];
+    // Row 1: Status dot + telemetry header + Minimize / Expand / Close
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(12, 13, 8, 8)];
     dot.layer.cornerRadius = 4;
     dot.backgroundColor = [UIColor systemGreenColor];
     [card addSubview:dot];
     self.statusDot = dot;
 
-    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(26, 9, w - 114, 18)];
-    st.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-    st.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(24, 8, w - 110, 18)];
+    st.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    st.textColor = [UIColor colorWithWhite:0.80 alpha:1.0];
     st.adjustsFontSizeToFitWidth = YES;
-    st.minimumScaleFactor = 0.68;
+    st.minimumScaleFactor = 0.65;
     st.lineBreakMode = NSLineBreakByTruncatingTail;
-    st.text = [self.ttsLang isEqualToString:@"en"] ? @"TTS Ready" : @"TTS Sẵn Sàng";
+    st.text = [self isEnglishUI] ? @"TTS Ready" : @"TTS Sẵn Sàng";
     [card addSubview:st];
     self.statusLabel = st;
 
     UIButton *minBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    minBtn.frame = CGRectMake(w - 84, 6, 24, 24);
+    minBtn.frame = CGRectMake(w - 84, 5, 24, 24);
     [minBtn setTitle:@"—" forState:UIControlStateNormal];
-    [minBtn setTitleColor:[UIColor colorWithWhite:0.82 alpha:1.0] forState:UIControlStateNormal];
+    [minBtn setTitleColor:[UIColor colorWithWhite:0.80 alpha:1.0] forState:UIControlStateNormal];
     minBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
     [minBtn addTarget:self action:@selector(minimizePlayerTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:minBtn];
 
     UIButton *expBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    expBtn.frame = CGRectMake(w - 58, 6, 24, 24);
+    expBtn.frame = CGRectMake(w - 58, 5, 24, 24);
     [expBtn setTitle:@"⤢" forState:UIControlStateNormal];
-    [expBtn setTitleColor:[UIColor colorWithWhite:0.82 alpha:1.0] forState:UIControlStateNormal];
+    [expBtn setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
     expBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     [expBtn addTarget:self action:@selector(toggleExpandPlayerTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:expBtn];
     self.expandBtn = expBtn;
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    closeBtn.frame = CGRectMake(w - 32, 6, 24, 24);
+    closeBtn.frame = CGRectMake(w - 32, 5, 24, 24);
     [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
-    [closeBtn setTitleColor:[UIColor colorWithWhite:0.7 alpha:1.0] forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor colorWithWhite:0.65 alpha:1.0] forState:UIControlStateNormal];
     closeBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     [closeBtn addTarget:self action:@selector(stopAndHidePlayer) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:closeBtn];
 
-    // Current reading text indicator
-    UILabel *snip = [[UILabel alloc] initWithFrame:CGRectMake(14, 29, w - 28, 34)];
-    snip.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    snip.textColor = [UIColor whiteColor];
+    // Row 2: Accent bar + current sentence snippet
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(12, 31, 2.0, 26)];
+    bar.backgroundColor = [UIColor systemRedColor];
+    bar.layer.cornerRadius = 1.0;
+    [card addSubview:bar];
+
+    UILabel *snip = [[UILabel alloc] initWithFrame:CGRectMake(19, 28, w - 31, 32)];
+    snip.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    snip.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
     snip.numberOfLines = 2;
     snip.lineBreakMode = NSLineBreakByTruncatingTail;
-    snip.text = @"Đang chuẩn bị nội dung...";
+    snip.text = [self isEnglishUI] ? @"Tap Play or long-press text..." : @"Chạm giữ vào chữ để đọc từ câu đó...";
     [card addSubview:snip];
     self.snippetLabel = snip;
 
-    // Controls row
-    CGFloat ctrlY = 67.0;
-    UIButton *prevBtn = [self makePillButton:@"⏮" frame:CGRectMake(10, ctrlY, 28, 28) action:@selector(prevChunkTapped)];
-    UIButton *playBtn = [self makePillButton:@"⏸" frame:CGRectMake(41, ctrlY, 32, 28) action:@selector(togglePlayPauseTapped)];
-    UIButton *nextBtn = [self makePillButton:@"⏭" frame:CGRectMake(76, ctrlY, 28, 28) action:@selector(nextChunkTapped)];
-    UIButton *spdBtn  = [self makePillButton:[NSString stringWithFormat:@"%.2gx", self.speedMultiplier] frame:CGRectMake(107, ctrlY, 40, 28) action:@selector(cycleSpeedTapped)];
-    UIButton *autoB   = [self makePillButton:@"Auto" frame:CGRectMake(150, ctrlY, 40, 28) action:@selector(toggleAutoNextTapped)];
-    UIButton *slpBtn  = [self makePillButton:@"⏱" frame:CGRectMake(193, ctrlY, 46, 28) action:@selector(cycleSleepTimerTapped)];
-    UIButton *vBtn    = [self makePillButton:([self.ttsLang isEqualToString:@"en"] ? @"Voice ▾" : @"Giọng ▾") frame:CGRectMake(242, ctrlY, w - 252, 28) action:@selector(showVoiceDropdownTapped)];
+    // Row 3: Transport + Speed Stepper + Voice Picker
+    CGFloat ctrlY = 66.0;
+    UIButton *prevBtn = [self makePillButton:@"⏮" frame:CGRectMake(10, ctrlY, 30, 30) action:@selector(prevChunkTapped)];
+    UIButton *playBtn = [self makePillButton:@"⏸" frame:CGRectMake(44, ctrlY, 38, 30) action:@selector(togglePlayPauseTapped)];
+    playBtn.backgroundColor = [UIColor whiteColor];
+    [playBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    playBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    UIButton *nextBtn = [self makePillButton:@"⏭" frame:CGRectMake(86, ctrlY, 30, 30) action:@selector(nextChunkTapped)];
+
+    UIView *spdBox = [[UIView alloc] initWithFrame:CGRectMake(122, ctrlY, 92, 30)];
+    spdBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    spdBox.layer.cornerRadius = 9.0;
+    UIButton *spdM = [UIButton buttonWithType:UIButtonTypeSystem];
+    spdM.frame = CGRectMake(2, 2, 24, 26);
+    [spdM setTitle:@"−" forState:UIControlStateNormal];
+    [spdM setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
+    spdM.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    [spdM addTarget:self action:@selector(speedMinusTapped) forControlEvents:UIControlEventTouchUpInside];
+    UILabel *spdV = [[UILabel alloc] initWithFrame:CGRectMake(26, 0, 40, 30)];
+    spdV.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    spdV.textColor = [UIColor whiteColor];
+    spdV.textAlignment = NSTextAlignmentCenter;
+    spdV.text = [NSString stringWithFormat:@"%.2gx", self.speedMultiplier];
+    UIButton *spdP = [UIButton buttonWithType:UIButtonTypeSystem];
+    spdP.frame = CGRectMake(66, 2, 24, 26);
+    [spdP setTitle:@"+" forState:UIControlStateNormal];
+    [spdP setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
+    spdP.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    [spdP addTarget:self action:@selector(speedPlusTapped) forControlEvents:UIControlEventTouchUpInside];
+    [spdBox addSubview:spdM];
+    [spdBox addSubview:spdV];
+    [spdBox addSubview:spdP];
+    self.speedValueLabel = spdV;
+
+    UIButton *vBtn = [self makePillButton:([self isEnglishUI] ? @"Voice ▾" : @"Giọng ▾") frame:CGRectMake(220, ctrlY, w - 230, 30) action:@selector(showVoiceDropdownTapped)];
 
     [card addSubview:prevBtn];
     [card addSubview:playBtn];
     [card addSubview:nextBtn];
-    [card addSubview:spdBtn];
-    [card addSubview:autoB];
-    [card addSubview:slpBtn];
+    [card addSubview:spdBox];
     [card addSubview:vBtn];
-
     self.playPauseBtn = playBtn;
-    self.speedBtn = spdBtn;
-    self.autoBtn = autoB;
-    self.sleepBtn = slpBtn;
     self.voiceBtn = vBtn;
 
-    // Volume bar row
-    UILabel *volIcon = [[UILabel alloc] initWithFrame:CGRectMake(14, 100, 22, 22)];
-    volIcon.text = @"🔊";
-    volIcon.font = [UIFont systemFontOfSize:13];
-    [card addSubview:volIcon];
-
-    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(40, 99, w - 54, 24)];
-    slider.minimumValue = 0.0f;
-    slider.maximumValue = 1.0f;
-    slider.value = self.ttsVolume;
-    slider.minimumTrackTintColor = [UIColor systemRedColor];
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:0.35 alpha:1.0];
-    [slider addTarget:self action:@selector(volumeChanged:) forControlEvents:UIControlEventValueChanged];
-    [card addSubview:slider];
-    self.volumeSlider = slider;
-
-    // Expandable panel (hidden in compact mode)
-    UIView *exp = [[UIView alloc] initWithFrame:CGRectMake(0, 132, w, 108)];
+    // Expanded panel (y = 106, h = 184 -> total h = 290)
+    UIView *exp = [[UIView alloc] initWithFrame:CGRectMake(0, 106, w, 184)];
     exp.hidden = YES;
     exp.alpha = 0.0;
 
     UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(12, 0, w - 24, 0.5)];
-    sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     [exp addSubview:sep];
 
-    CGFloat bw = (w - 35.0) / 4.0;
-    UIButton *sBtn = [self makePillButton:([self isEnglishUI] ? @"📜 Scroll" : @"📜 Cuộn") frame:CGRectMake(10, 8, bw, 30) action:@selector(toggleAutoScrollTapped)];
-    UIButton *rBtn = [self makePillButton:([self isEnglishUI] ? @"🎵 Music" : @"🎵 Nhạc") frame:CGRectMake(15 + bw, 8, bw, 30) action:@selector(showBgThemeSheet)];
-    NSString *netTitle = (self.netMode == 0) ? @"📡 WiFi" : (self.netMode == 1) ? @"📡 4G" : @"📡 Off";
-    UIButton *nBtn = [self makePillButton:netTitle frame:CGRectMake(20 + bw * 2, 8, bw, 30) action:@selector(cycleNetModeTapped)];
-    NSString *lgTitle = [self.ttsLang isEqualToString:@"en"] ? @"🌐 EN" : @"🌐 VI";
-    UIButton *lBtn = [self makePillButton:lgTitle frame:CGRectMake(25 + bw * 3, 8, bw, 30) action:@selector(toggleLangTapped)];
-    [exp addSubview:sBtn];
-    [exp addSubview:rBtn];
+    CGFloat halfW = (w - 26.0) / 2.0;
+    BOOL en = [self isEnglishUI];
+
+    UILabel *vLbl = nil, *vVal = nil;
+    UIView *volBox = [self makeStepperBoxWithFrame:CGRectMake(10, 8, halfW, 30)
+                                             title:(en ? @"🔊 Vol" : @"🔊 Giọng")
+                                        valueLabel:&vVal
+                                        titleLabel:&vLbl
+                                       titleAction:nil
+                                       minusAction:@selector(volMinusTapped)
+                                        plusAction:@selector(volPlusTapped)];
+    vVal.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.ttsVolume * 100.0f)];
+    self.volLabel = vLbl;
+    self.volValueLabel = vVal;
+    [exp addSubview:volBox];
+
+    UILabel *pLbl = nil, *pVal = nil;
+    UIView *pitBox = [self makeStepperBoxWithFrame:CGRectMake(16 + halfW, 8, halfW, 30)
+                                             title:(en ? @"🎵 Pitch" : @"🎵 Cao độ")
+                                        valueLabel:&pVal
+                                        titleLabel:&pLbl
+                                       titleAction:nil
+                                       minusAction:@selector(pitchMinusTapped)
+                                        plusAction:@selector(pitchPlusTapped)];
+    pVal.text = [NSString stringWithFormat:@"%.2f", self.pitchMultiplier];
+    self.pitchLabel = pLbl;
+    self.pitchValueLabel = pVal;
+    [exp addSubview:pitBox];
+
+    UILabel *bgBtnAsLbl = nil, *bgVal = nil;
+    UIView *bgBox = [self makeStepperBoxWithFrame:CGRectMake(10, 44, halfW, 30)
+                                            title:(en ? @"🎹 Music ▾" : @"🎹 Nhạc ▾")
+                                       valueLabel:&bgVal
+                                       titleLabel:&bgBtnAsLbl
+                                      titleAction:@selector(showBgThemeSheet)
+                                      minusAction:@selector(bgVolMinusTapped)
+                                       plusAction:@selector(bgVolPlusTapped)];
+    bgBox.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.14];
+    bgVal.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.rainVolume * 100.0f)];
+    self.bgThemeBtn = (UIButton *)bgBtnAsLbl;
+    self.bgVolValueLabel = bgVal;
+    [exp addSubview:bgBox];
+
+    UIButton *slpCard = [UIButton buttonWithType:UIButtonTypeSystem];
+    slpCard.frame = CGRectMake(16 + halfW, 44, halfW, 30);
+    slpCard.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.16];
+    slpCard.layer.cornerRadius = 10.0;
+    slpCard.layer.borderWidth = 0.5;
+    slpCard.layer.borderColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.30].CGColor;
+    [slpCard addTarget:self action:@selector(cycleSleepTimerTapped) forControlEvents:UIControlEventTouchUpInside];
+    UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, halfW - 60, 30)];
+    tLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    tLbl.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    tLbl.text = en ? @"⏱ Timer" : @"⏱ Hẹn giờ";
+    [slpCard addSubview:tLbl];
+    self.timerLabel = tLbl;
+    UILabel *slpVal = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 54, 0, 46, 30)];
+    slpVal.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold];
+    slpVal.textColor = [UIColor colorWithRed:0.84 green:0.74 blue:1.0 alpha:1.0];
+    slpVal.textAlignment = NSTextAlignmentRight;
+    slpVal.text = en ? @"Off ▾" : @"Tắt ▾";
+    [slpCard addSubview:slpVal];
+    self.sleepBtn = (UIButton *)slpVal;
+    [exp addSubview:slpCard];
+
+    // Row 3: Dedicated Fallback segmented row [Off | iOS | VieNeu]
+    UIView *fbBox = [[UIView alloc] initWithFrame:CGRectMake(10, 80, w - 20, 30)];
+    fbBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    fbBox.layer.cornerRadius = 10.0;
+    UILabel *fbLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, 90, 30)];
+    fbLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    fbLbl.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    fbLbl.text = en ? @"🛡 Fallback" : @"🛡 Dự phòng";
+    [fbBox addSubview:fbLbl];
+    self.fbTitleLabel = fbLbl;
+
+    CGFloat segW = 62.0;
+    CGFloat segStart = (w - 20) - 3 * segW - 10.0;
+    UIButton *f0 = [self makePillButton:(en ? @"Off" : @"Tắt") frame:CGRectMake(segStart, 4, segW, 22) action:@selector(fbOffTapped)];
+    UIButton *f1 = [self makePillButton:@"iOS" frame:CGRectMake(segStart + segW + 3, 4, segW, 22) action:@selector(fbIosTapped)];
+    UIButton *f2 = [self makePillButton:@"VieNeu" frame:CGRectMake(segStart + (segW + 3) * 2, 4, segW, 22) action:@selector(fbVieNeuTapped)];
+    [fbBox addSubview:f0];
+    [fbBox addSubview:f1];
+    [fbBox addSubview:f2];
+    self.fbOffBtn = f0;
+    self.fbIosBtn = f1;
+    self.fbVieNeuBtn = f2;
+    [exp addSubview:fbBox];
+
+    // Row 4 & 5: 3x2 Clear Toggle Pills
+    CGFloat tw = (w - 30.0) / 3.0;
+    UIButton *aBtn = [self makePillButton:@"" frame:CGRectMake(10, 116, tw, 28) action:@selector(toggleAutoNextTapped)];
+    UIButton *hBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 116, tw, 28) action:@selector(toggleHighlightTapped)];
+    UIButton *kBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 116, tw, 28) action:@selector(toggleKeepScreenOnTapped)];
+    UIButton *nBtn = [self makePillButton:@"" frame:CGRectMake(10, 148, tw, 28) action:@selector(cycleNetModeTapped)];
+    UIButton *lBtn = [self makePillButton:@"" frame:CGRectMake(15 + tw, 148, tw, 28) action:@selector(toggleLangTapped)];
+    UIButton *cBtn = [self makePillButton:@"" frame:CGRectMake(20 + tw * 2, 148, tw, 28) action:@selector(flushCacheButtonTapped)];
+    [exp addSubview:aBtn];
+    [exp addSubview:hBtn];
+    [exp addSubview:kBtn];
     [exp addSubview:nBtn];
     [exp addSubview:lBtn];
-    self.scrollBtn = sBtn;
-    self.bgThemeBtn = rBtn;
+    [exp addSubview:cBtn];
+    self.autoBtn = aBtn;
+    self.hlBtn = hBtn;
+    self.awakeBtn = kBtn;
     self.netBtn = nBtn;
     self.langBtn = lBtn;
-
-    UILabel *pLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 46, 98, 20)];
-    pLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
-    pLbl.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
-    pLbl.text = @"🎵 Cao độ: 1.00x";
-    [exp addSubview:pLbl];
-    self.pitchLabel = pLbl;
-
-    UISlider *pSl = [[UISlider alloc] initWithFrame:CGRectMake(114, 44, w - 128, 24)];
-    pSl.minimumValue = 0.80f;
-    pSl.maximumValue = 1.20f;
-    pSl.value = self.pitchMultiplier;
-    pSl.minimumTrackTintColor = [UIColor systemTealColor];
-    pSl.maximumTrackTintColor = [UIColor colorWithWhite:0.35 alpha:1.0];
-    [pSl addTarget:self action:@selector(pitchChanged:) forControlEvents:UIControlEventValueChanged];
-    [exp addSubview:pSl];
-    self.pitchSlider = pSl;
-
-    UILabel *exLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 78, 98, 20)];
-    exLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
-    exLbl.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
-    exLbl.text = @"📜 Cuộn: 36px/s";
-    [exp addSubview:exLbl];
-    self.extraLabel = exLbl;
-
-    UISlider *exSl = [[UISlider alloc] initWithFrame:CGRectMake(114, 76, w - 128, 24)];
-    exSl.minimumValue = 10.0f;
-    exSl.maximumValue = 120.0f;
-    exSl.value = self.scrollSpeed;
-    exSl.minimumTrackTintColor = [UIColor systemOrangeColor];
-    exSl.maximumTrackTintColor = [UIColor colorWithWhite:0.35 alpha:1.0];
-    [exSl addTarget:self action:@selector(extraSliderChanged:) forControlEvents:UIControlEventValueChanged];
-    [exp addSubview:exSl];
-    self.extraSlider = exSl;
+    self.cacheBtn = cBtn;
 
     [card addSubview:exp];
     self.expandedPanel = exp;
 
     [container addSubview:card];
     self.miniPlayer = card;
-    [self syncBgThemeUI];
+    [self refreshUILanguageLabels];
 }
 
 - (UIButton *)makePillButton:(NSString *)title frame:(CGRect)frame action:(SEL)sel {
@@ -1109,8 +1256,51 @@
     return enMap[stateText] ?: stateText;
 }
 
+- (NSString *)currentTelemetrySummary {
+    // Sample CPU % via mach task_threads every >= 1.0s
+    NSDate *now = [NSDate date];
+    if (!self.prevCpuSampleDate || [now timeIntervalSinceDate:self.prevCpuSampleDate] >= 1.0) {
+        thread_array_t threadList = NULL;
+        mach_msg_type_number_t threadCount = 0;
+        uint64_t totalUsec = 0;
+        if (task_threads(mach_task_self(), &threadList, &threadCount) == KERN_SUCCESS) {
+            for (mach_msg_type_number_t i = 0; i < threadCount; i++) {
+                thread_basic_info_data_t info;
+                mach_msg_type_number_t infoCount = THREAD_BASIC_INFO_COUNT;
+                if (thread_info(threadList[i], THREAD_BASIC_INFO, (thread_info_t)&info, &infoCount) == KERN_SUCCESS) {
+                    if (!(info.flags & TH_FLAGS_IDLE)) {
+                        totalUsec += (uint64_t)info.user_time.seconds * 1000000ULL + (uint64_t)info.user_time.microseconds;
+                        totalUsec += (uint64_t)info.system_time.seconds * 1000000ULL + (uint64_t)info.system_time.microseconds;
+                    }
+                }
+            }
+            vm_deallocate(mach_task_self(), (vm_address_t)threadList, threadCount * sizeof(thread_t));
+        }
+        if (self.prevCpuSampleDate && totalUsec >= self.prevCpuTotalTime) {
+            NSTimeInterval dt = [now timeIntervalSinceDate:self.prevCpuSampleDate];
+            if (dt > 0.2) {
+                self.cachedCpuPercent = MIN(400.0, ((double)(totalUsec - self.prevCpuTotalTime) / (dt * 1000000.0)) * 100.0);
+            }
+        }
+        self.prevCpuTotalTime = totalUsec;
+        self.prevCpuSampleDate = now;
+    }
+
+    task_vm_info_data_t vmInfo;
+    mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
+    NSInteger ramMB = 0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &vmCount) == KERN_SUCCESS) {
+        ramMB = (NSInteger)(vmInfo.phys_footprint / (1024ULL * 1024ULL));
+    }
+
+    NSProcessInfoThermalState ts = [NSProcessInfo processInfo].thermalState;
+    NSString *therm = (ts == NSProcessInfoThermalStateNominal) ? @"❄️"
+                    : (ts == NSProcessInfoThermalStateFair) ? @"🌤"
+                    : (ts == NSProcessInfoThermalStateSerious) ? @"🔥" : @"🚨";
+    return [NSString stringWithFormat:@"⚡%d%% · %ldM · %@", (int)llround(self.cachedCpuPercent), (long)ramMB, therm];
+}
+
 - (NSString *)formattedStatusTextWithState:(NSString *)stateText {
-    BOOL isEn = [self.ttsLang isEqualToString:@"en"];
     NSInteger idx = MIN(self.currentChunk + 1, (NSInteger)self.chunks.count);
     NSTimeInterval totalSec = self.listenAccumulatedSec + (self.listenSessionStart ? [[NSDate date] timeIntervalSinceDate:self.listenSessionStart] : 0);
     NSInteger totalInt = MAX(0, (NSInteger)totalSec);
@@ -1118,9 +1308,12 @@
     NSInteger secs = totalInt % 60;
     NSString *vName = [self shortVoiceDisplayName];
     NSString *locState = [self localizedStatusState:stateText];
-    NSString *pageUnit = isEn ? @"p" : @"t";
-    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · 🎧%02ld:%02ld · %ld%@",
-            locState, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, (long)MAX(1, self.pagesReadCount), pageUnit];
+    NSString *perf = [self currentTelemetrySummary];
+    if (self.chunks.count == 0) {
+        return [NSString stringWithFormat:@"%@ · %@ · %@", locState, vName, perf];
+    }
+    return [NSString stringWithFormat:@"%@ %ld/%lu · %@ · %02ld:%02ld · %@",
+            locState, (long)idx, (unsigned long)self.chunks.count, vName, (long)mins, (long)secs, perf];
 }
 
 - (void)updateMiniPlayerUIWithState:(NSString *)stateText dotColor:(UIColor *)dotColor {
@@ -1155,12 +1348,10 @@
         }
         [self updateNowPlayingInfo];
         [self.playPauseBtn setTitle:(self.isPaused ? @"▶" : @"⏸") forState:UIControlStateNormal];
-        [self.speedBtn setTitle:[NSString stringWithFormat:@"%.2gx", self.speedMultiplier] forState:UIControlStateNormal];
-        self.autoBtn.backgroundColor = self.autoTurnPage
-            ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.35]
-            : [UIColor colorWithWhite:1.0 alpha:0.10];
-        [self updateSleepButtonTitle];
-        [self.voiceBtn setTitle:([self.ttsLang isEqualToString:@"en"] ? @"Voice ▾" : @"Giọng ▾") forState:UIControlStateNormal];
+        if (self.speedValueLabel) {
+            self.speedValueLabel.text = [NSString stringWithFormat:@"%.2gx", self.speedMultiplier];
+        }
+        [self refreshUILanguageLabels];
     });
 }
 
@@ -1404,7 +1595,7 @@
                 [self fetchVieNeuTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
                 return;
             }
-            if (self.fallbackToOfflineEnabled) {
+            if (self.fallbackMode == 1) {
                 [self speakChunkOffline:self.currentChunk];
             } else {
                 [self updateMiniPlayerUIWithState:(errMsg ?: @"VieNeu lỗi") dotColor:[UIColor systemRedColor]];
@@ -1420,7 +1611,26 @@
                 [self fetchGoogleTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
                 return;
             }
-            if (self.fallbackToOfflineEnabled) {
+            if (self.fallbackMode == 2 && [[VieNeuEngine shared] isModelReady]) {
+                [self updateMiniPlayerUIWithState:@"VieNeu Fallback" dotColor:[UIColor systemTealColor]];
+                NSString *vnBackup = [self.selectedVoiceId hasPrefix:@"vieneu_"] ? [self.selectedVoiceId substringFromIndex:7] : @"Hải Đăng";
+                static dispatch_queue_t fbQueue = nil;
+                static dispatch_once_t onceFb;
+                dispatch_once(&onceFb, ^{ fbQueue = dispatch_queue_create("com.vietsourcetools.vieneufb", DISPATCH_QUEUE_SERIAL); });
+                NSString *chunkTxt = self.chunks[self.currentChunk];
+                dispatch_async(fbQueue, ^{
+                    NSData *wav = nil; NSString *err = nil;
+                    BOOL ok = [[VieNeuEngine shared] synthesizeText:chunkTxt voiceId:vnBackup outWavData:&wav error:&err];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (tok != self.sessionToken || self.isPaused) return;
+                        if (ok && wav && [self playAudioData:wav ext:@"wav" token:tok]) {
+                            [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
+                        } else {
+                            [self speakChunkOffline:self.currentChunk];
+                        }
+                    });
+                });
+            } else if (self.fallbackMode == 1 || self.fallbackMode == 2) {
                 [self speakChunkOffline:self.currentChunk];
             } else {
                 [self updateMiniPlayerUIWithState:@"Mạng lag, thử lại" dotColor:[UIColor systemOrangeColor]];
@@ -1569,6 +1779,14 @@ fallback_player:
 #pragma mark - Mini Player Actions
 
 - (void)togglePlayPauseTapped {
+    if (!self.isPlaying && self.chunks.count == 0) {
+        [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self startTTSWithText:text debugInfo:debugInfo];
+            });
+        }];
+        return;
+    }
     if (!self.isPlaying) {
         [self playCurrentChunk];
         return;
@@ -1630,25 +1848,115 @@ fallback_player:
     [self playCurrentChunk];
 }
 
-- (void)cycleSpeedTapped {
-    if (self.speedMultiplier < 1.1f) self.speedMultiplier = 1.25f;
-    else if (self.speedMultiplier < 1.4f) self.speedMultiplier = 1.5f;
-    else if (self.speedMultiplier < 1.8f) self.speedMultiplier = 2.0f;
-    else if (self.speedMultiplier < 2.3f) self.speedMultiplier = 2.5f;
-    else if (self.speedMultiplier < 2.8f) self.speedMultiplier = 3.0f;
-    else self.speedMultiplier = 1.0f;
-
+- (void)applySpeed:(float)spd {
+    self.speedMultiplier = MIN(3.0f, MAX(0.75f, spd));
     [[NSUserDefaults standardUserDefaults] setFloat:self.speedMultiplier forKey:@"VSToolsSpeed"];
     if (self.ttsPitchNode) self.ttsPitchNode.rate = self.speedMultiplier;
     if (self.audioPlayer) self.audioPlayer.rate = self.speedMultiplier;
-    [self updateMiniPlayerUIWithState:(self.isPaused ? @"Tạm dừng" : @"Đang đọc")
-                             dotColor:(self.isPaused ? [UIColor systemOrangeColor] : [UIColor systemGreenColor])];
+    if (self.speedValueLabel) {
+        self.speedValueLabel.text = [NSString stringWithFormat:@"%.2gx", self.speedMultiplier];
+    }
+}
+
+- (void)speedMinusTapped { [self applySpeed:(self.speedMultiplier - 0.25f)]; }
+- (void)speedPlusTapped { [self applySpeed:(self.speedMultiplier + 0.25f)]; }
+
+- (void)volMinusTapped {
+    self.ttsVolume = MAX(0.0f, self.ttsVolume - 0.10f);
+    if (self.ttsEngine) self.ttsEngine.mainMixerNode.outputVolume = self.ttsVolume;
+    if (self.audioPlayer) self.audioPlayer.volume = self.ttsVolume;
+    if (self.volValueLabel) self.volValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.ttsVolume * 100.0f)];
+}
+
+- (void)volPlusTapped {
+    self.ttsVolume = MIN(1.0f, self.ttsVolume + 0.10f);
+    if (self.ttsEngine) self.ttsEngine.mainMixerNode.outputVolume = self.ttsVolume;
+    if (self.audioPlayer) self.audioPlayer.volume = self.ttsVolume;
+    if (self.volValueLabel) self.volValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.ttsVolume * 100.0f)];
+}
+
+- (void)pitchMinusTapped {
+    self.pitchMultiplier = MAX(0.80f, self.pitchMultiplier - 0.05f);
+    if (self.ttsPitchNode) self.ttsPitchNode.pitch = 1200.0f * log2f(MAX(0.5f, self.pitchMultiplier));
+    if (self.pitchValueLabel) self.pitchValueLabel.text = [NSString stringWithFormat:@"%.2f", self.pitchMultiplier];
+}
+
+- (void)pitchPlusTapped {
+    self.pitchMultiplier = MIN(1.20f, self.pitchMultiplier + 0.05f);
+    if (self.ttsPitchNode) self.ttsPitchNode.pitch = 1200.0f * log2f(MAX(0.5f, self.pitchMultiplier));
+    if (self.pitchValueLabel) self.pitchValueLabel.text = [NSString stringWithFormat:@"%.2f", self.pitchMultiplier];
+}
+
+- (void)bgVolMinusTapped {
+    self.rainVolume = MAX(0.0f, self.rainVolume - 0.10f);
+    [[NSUserDefaults standardUserDefaults] setFloat:self.rainVolume forKey:@"VSToolsBgVol"];
+    if (self.keepAlivePlayer) self.keepAlivePlayer.volume = (self.bgTheme >= 1 && self.bgTheme <= 19) ? self.rainVolume : 0.001f;
+    if (self.customBgPlayer) self.customBgPlayer.volume = self.rainVolume;
+    if (self.bgVolValueLabel) self.bgVolValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.rainVolume * 100.0f)];
+}
+
+- (void)bgVolPlusTapped {
+    self.rainVolume = MIN(1.0f, self.rainVolume + 0.10f);
+    [[NSUserDefaults standardUserDefaults] setFloat:self.rainVolume forKey:@"VSToolsBgVol"];
+    if (self.keepAlivePlayer) self.keepAlivePlayer.volume = (self.bgTheme >= 1 && self.bgTheme <= 19) ? self.rainVolume : 0.001f;
+    if (self.customBgPlayer) self.customBgPlayer.volume = self.rainVolume;
+    if (self.bgVolValueLabel) self.bgVolValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.rainVolume * 100.0f)];
+}
+
+- (void)setFallbackModeValue:(NSInteger)mode {
+    self.fallbackMode = mode;
+    [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"VSToolsFallbackMode"];
+    [[NSUserDefaults standardUserDefaults] setBool:(mode != 0) forKey:@"VSToolsFallbackOffline"];
+    [self refreshUILanguageLabels];
+}
+
+- (void)fbOffTapped { [self setFallbackModeValue:0]; }
+- (void)fbIosTapped { [self setFallbackModeValue:1]; }
+
+- (void)fbVieNeuTapped {
+    if ([[VieNeuEngine shared] isModelReady]) {
+        [self setFallbackModeValue:2];
+        return;
+    }
+    UIViewController *presenter = self.overlayWindow.rootViewController;
+    if (!presenter) return;
+    BOOL en = [self isEnglishUI];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:(en ? @"VieNeu-TTS v3 Not Downloaded" : @"Chưa tải gói VieNeu-TTS v3")
+                                                                   message:(en ? @"Offline VieNeu fallback requires downloading the ~260 MB voice pack once. Download now?"
+                                                                               : @"Chế độ dự phòng VieNeu cần tải gói giọng ~260 MB (1 lần duy nhất). Bạn muốn tải ngay không?")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:(en ? @"Download (~260 MB)" : @"Tải ngay (~260 MB)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self setFallbackModeValue:2];
+        [self startVieNeuDownloadFlow];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:(en ? @"Cancel" : @"Để sau") style:UIAlertActionStyleCancel handler:nil]];
+    [presenter presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)toggleHighlightTapped {
+    self.highlightEnabled = !self.highlightEnabled;
+    [[NSUserDefaults standardUserDefaults] setBool:self.highlightEnabled forKey:@"VSToolsHighlightEnabled"];
+    if (!self.highlightEnabled) [self clearHighlightInReader];
+    [self refreshUILanguageLabels];
+}
+
+- (void)toggleKeepScreenOnTapped {
+    self.keepScreenOn = !self.keepScreenOn;
+    [[NSUserDefaults standardUserDefaults] setBool:self.keepScreenOn forKey:@"VSToolsKeepScreenOn"];
+    [UIApplication sharedApplication].idleTimerDisabled = (self.keepScreenOn && self.isPlaying && !self.isPaused);
+    [self refreshUILanguageLabels];
+}
+
+- (void)flushCacheButtonTapped {
+    BOOL en = [self isEnglishUI];
+    [self flushCacheAndRefreshUI:^{
+        [self showToast:(en ? @"Cleared URL & WebView cache (Cloudflare cookies preserved)." : @"Đã xóa cache URL & WebView (giữ nguyên Cloudflare cookies).")];
+    }];
 }
 
 - (void)toggleAutoNextTapped {
     self.autoTurnPage = !self.autoTurnPage;
-    [self updateMiniPlayerUIWithState:(self.isPaused ? @"Tạm dừng" : @"Đang đọc")
-                             dotColor:(self.isPaused ? [UIColor systemOrangeColor] : [UIColor systemGreenColor])];
+    [self refreshUILanguageLabels];
 }
 
 - (void)selectVoiceId:(NSString *)vid title:(NSString *)title {
@@ -1689,17 +1997,16 @@ fallback_player:
 
 - (void)updateSleepButtonTitle {
     if (!self.sleepBtn) return;
+    BOOL en = [self isEnglishUI];
+    UILabel *lbl = (UILabel *)self.sleepBtn;
     if (self.sleepMinutes == -1) {
-        [self.sleepBtn setTitle:@"Hết" forState:UIControlStateNormal];
-        self.sleepBtn.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.45];
+        lbl.text = en ? @"End ▾" : @"Hết ▾";
     } else if (self.sleepMinutes > 0 && self.sleepEndDate) {
         NSTimeInterval rem = [self.sleepEndDate timeIntervalSinceNow];
         NSInteger mins = MAX(1, (NSInteger)ceil(rem / 60.0));
-        [self.sleepBtn setTitle:[NSString stringWithFormat:@"%ldm", (long)mins] forState:UIControlStateNormal];
-        self.sleepBtn.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.45];
+        lbl.text = [NSString stringWithFormat:@"%ldm ▾", (long)mins];
     } else {
-        [self.sleepBtn setTitle:@"⏱" forState:UIControlStateNormal];
-        self.sleepBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        lbl.text = en ? @"Off ▾" : @"Tắt ▾";
     }
 }
 
@@ -1710,9 +2017,37 @@ fallback_player:
 - (void)refreshUILanguageLabels {
     BOOL en = [self isEnglishUI];
     [self.voiceBtn setTitle:(en ? @"Voice ▾" : @"Giọng ▾") forState:UIControlStateNormal];
-    [self.scrollBtn setTitle:(en ? @"📜 Scroll" : @"📜 Cuộn") forState:UIControlStateNormal];
-    [self.langBtn setTitle:(en ? @"🌐 EN" : @"🌐 VI") forState:UIControlStateNormal];
-    self.pitchLabel.text = [NSString stringWithFormat:(en ? @"🎵 Pitch: %.2fx" : @"🎵 Cao độ: %.2fx"), self.pitchMultiplier];
+    self.volLabel.text = en ? @"🔊 Vol" : @"🔊 Giọng";
+    self.pitchLabel.text = en ? @"🎵 Pitch" : @"🎵 Cao độ";
+    self.timerLabel.text = en ? @"⏱ Timer" : @"⏱ Hẹn giờ";
+    self.fbTitleLabel.text = en ? @"🛡 Fallback" : @"🛡 Dự phòng";
+    [self.fbOffBtn setTitle:(en ? @"Off" : @"Tắt") forState:UIControlStateNormal];
+
+    UIColor *activeBlue = [[UIColor systemBlueColor] colorWithAlphaComponent:0.55];
+    UIColor *dimBg = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.fbOffBtn.backgroundColor = (self.fallbackMode == 0) ? activeBlue : dimBg;
+    self.fbIosBtn.backgroundColor = (self.fallbackMode == 1) ? activeBlue : dimBg;
+    self.fbVieNeuBtn.backgroundColor = (self.fallbackMode == 2) ? activeBlue : dimBg;
+
+    [self.autoBtn setTitle:(en ? (self.autoTurnPage ? @"Auto Read: ON" : @"Auto Read: OFF")
+                               : (self.autoTurnPage ? @"Auto Đọc: Bật" : @"Auto Đọc: Tắt")) forState:UIControlStateNormal];
+    self.autoBtn.backgroundColor = self.autoTurnPage ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.32] : dimBg;
+
+    [self.hlBtn setTitle:(en ? (self.highlightEnabled ? @"✨ Highlight: ON" : @"✨ Highlight: OFF")
+                             : (self.highlightEnabled ? @"✨ Highlight: Bật" : @"✨ Highlight: Tắt")) forState:UIControlStateNormal];
+    self.hlBtn.backgroundColor = self.highlightEnabled ? [[UIColor systemGreenColor] colorWithAlphaComponent:0.32] : dimBg;
+
+    [self.awakeBtn setTitle:(en ? (self.keepScreenOn ? @"☀️ Awake: ON" : @"☀️ Awake: OFF")
+                                : (self.keepScreenOn ? @"☀️ Giữ sáng: Bật" : @"☀️ Giữ sáng: Tắt")) forState:UIControlStateNormal];
+    self.awakeBtn.backgroundColor = self.keepScreenOn ? [[UIColor systemOrangeColor] colorWithAlphaComponent:0.32] : dimBg;
+
+    NSString *netTitle = en
+        ? ((self.netMode == 0) ? @"📡 Net: WiFi" : (self.netMode == 1) ? @"📡 Net: 4G" : @"📡 Net: Off")
+        : ((self.netMode == 0) ? @"📡 Mạng: WiFi" : (self.netMode == 1) ? @"📡 Mạng: 4G" : @"📡 Mạng: Tắt");
+    [self.netBtn setTitle:netTitle forState:UIControlStateNormal];
+    [self.langBtn setTitle:(en ? @"🌐 English" : @"🌐 Tiếng Việt") forState:UIControlStateNormal];
+    [self.cacheBtn setTitle:(en ? @"🗑 Clear Cache" : @"🗑 Xóa Cache") forState:UIControlStateNormal];
+
     [self syncBgThemeUI];
     [self updateSleepButtonTitle];
 }
@@ -2430,7 +2765,7 @@ fallback_player:
 - (void)toggleExpandPlayerTapped {
     self.isExpanded = !self.isExpanded;
     [self.expandBtn setTitle:(self.isExpanded ? @"⤡" : @"⤢") forState:UIControlStateNormal];
-    CGFloat targetH = self.isExpanded ? 240.0 : 132.0;
+    CGFloat targetH = self.isExpanded ? 290.0 : 106.0;
     CGRect f = self.miniPlayer.frame;
     CGFloat delta = targetH - f.size.height;
     f.size.height = targetH;
@@ -2451,19 +2786,6 @@ fallback_player:
     self.pitchLabel.text = [NSString stringWithFormat:(en ? @"🎵 Pitch: %.2fx" : @"🎵 Cao độ: %.2fx"), self.pitchMultiplier];
     if (self.ttsPitchNode) {
         self.ttsPitchNode.pitch = 1200.0f * log2f(MAX(0.5f, self.pitchMultiplier));
-    }
-}
-
-- (void)extraSliderChanged:(UISlider *)sender {
-    if (self.bgTheme > 0) {
-        self.rainVolume = sender.value / 150.0f;
-        [[NSUserDefaults standardUserDefaults] setFloat:self.rainVolume forKey:@"VSToolsBgVol"];
-        if (self.keepAlivePlayer) self.keepAlivePlayer.volume = self.rainVolume;
-        if (self.customBgPlayer) self.customBgPlayer.volume = self.rainVolume;
-        self.extraLabel.text = [NSString stringWithFormat:@"🎵 Nhạc: %d%%", (int)llroundf(self.rainVolume * 100.0f)];
-    } else {
-        self.scrollSpeed = sender.value;
-        self.extraLabel.text = [NSString stringWithFormat:@"📜 Cuộn: %dpx/s", (int)llroundf(self.scrollSpeed)];
     }
 }
 
@@ -2523,18 +2845,15 @@ fallback_player:
 }
 
 - (void)syncBgThemeUI {
-    if (!self.bgThemeBtn || !self.extraLabel || !self.extraSlider) return;
+    if (!self.bgThemeBtn) return;
     BOOL en = [self isEnglishUI];
     if (self.bgTheme > 0) {
-        self.bgThemeBtn.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.42];
         [self.bgThemeBtn setTitle:[self bgThemeShortTitle:self.bgTheme] forState:UIControlStateNormal];
-        self.extraLabel.text = [NSString stringWithFormat:(en ? @"🎵 Music: %d%%" : @"🎵 Nhạc: %d%%"), (int)llroundf(self.rainVolume * 100.0f)];
-        self.extraSlider.value = MIN(120.0f, MAX(10.0f, self.rainVolume * 150.0f));
     } else {
-        self.bgThemeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-        [self.bgThemeBtn setTitle:(en ? @"🎵 Music" : @"🎵 Nhạc") forState:UIControlStateNormal];
-        self.extraLabel.text = [NSString stringWithFormat:(en ? @"📜 Scroll: %dpx/s" : @"📜 Cuộn: %dpx/s"), (int)llroundf(self.scrollSpeed)];
-        self.extraSlider.value = self.scrollSpeed;
+        [self.bgThemeBtn setTitle:(en ? @"🎹 Music ▾" : @"🎹 Nhạc ▾") forState:UIControlStateNormal];
+    }
+    if (self.bgVolValueLabel) {
+        self.bgVolValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)llroundf(self.rainVolume * 100.0f)];
     }
 }
 
@@ -2578,10 +2897,7 @@ fallback_player:
             [self.customBgPlayer play];
         }];
         [self.customBgPlayer play];
-        self.bgThemeBtn.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.42];
-        [self.bgThemeBtn setTitle:@"🔗 Nhạc ▾" forState:UIControlStateNormal];
-        self.extraLabel.text = [NSString stringWithFormat:@"🎵 Nhạc: %d%%", (int)llroundf(self.rainVolume * 100.0f)];
-        self.extraSlider.value = MIN(120.0f, MAX(10.0f, self.rainVolume * 150.0f));
+        [self syncBgThemeUI];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
     [presenter presentViewController:ac animated:YES completion:nil];
@@ -2637,8 +2953,7 @@ fallback_player:
 - (void)cycleNetModeTapped {
     self.netMode = (self.netMode + 1) % 3;
     [[NSUserDefaults standardUserDefaults] setInteger:self.netMode forKey:@"VSToolsNetMode"];
-    NSString *netTitle = (self.netMode == 0) ? @"📡 WiFi" : (self.netMode == 1) ? @"📡 4G" : @"📡 Off";
-    [self.netBtn setTitle:netTitle forState:UIControlStateNormal];
+    [self refreshUILanguageLabels];
 }
 
 - (void)setSyncedLanguage:(NSString *)lang {
@@ -2674,7 +2989,6 @@ fallback_player:
         [self.scrollLink invalidate];
         self.scrollLink = nil;
     }
-    self.scrollBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
 }
 
 - (void)toggleAutoScrollTapped {
@@ -2702,7 +3016,6 @@ fallback_player:
         self.scrollLink.preferredFrameRateRange = CAFrameRateRangeMake(20, 30, 30);
     }
     [self.scrollLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-    self.scrollBtn.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.42];
 }
 
 - (void)onScrollTick:(CADisplayLink *)link {
@@ -2787,106 +3100,29 @@ fallback_player:
 }
 
 - (void)showMenu {
-    UIViewController *presenter = self.overlayWindow.rootViewController;
-    if (!presenter) return;
-    BOOL en = [self isEnglishUI];
-
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"VietSource Tools"
-                                                                   message:(en ? @"TTS Mini Player & Reader Utilities" : @"Mini Player TTS & Tiện ích nhanh")
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-
-    BOOL hasActiveSession = (self.isPlaying || self.chunks.count > 0);
     if (!self.miniPlayer.hidden) {
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔽 Minimize Mini Player (Keep Playing)" : @"🔽 Ẩn tạm Mini Player (Vẫn đọc)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self minimizePlayerTapped];
-        }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏹ Close TTS Mini Player" : @"⏹ Đóng Mini Player TTS") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [self stopAndHidePlayer];
-        }]];
-    } else if (hasActiveSession) {
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔼 Show TTS Mini Player" : @"🔼 Hiện Mini Player TTS") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self showMiniPlayerAnimated];
-        }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"⏹ Stop & Close TTS" : @"⏹ Dừng & Đóng TTS") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [self stopAndHidePlayer];
-        }]];
-    } else {
-        [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🔊 Read Page (Open TTS Mini Player)" : @"🔊 Đọc truyện chữ (Mở Mini Player)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self startTTSWithText:text debugInfo:debugInfo];
-                });
-            }];
-        }]];
+        [self minimizePlayerTapped];
+        return;
     }
-
-    NSString *netLabel = en
-        ? ((self.netMode == 0) ? @"📡 Network: Wi-Fi Only (4G → Offline)" : (self.netMode == 1) ? @"📡 Network: Always Online (Wi-Fi + 4G)" : @"📡 Network: Offline Only")
-        : ((self.netMode == 0) ? @"📡 Chế độ mạng: Chỉ Wi-Fi (4G → Offline)" : (self.netMode == 1) ? @"📡 Chế độ mạng: Luôn Online (Wi-Fi + 4G)" : @"📡 Chế độ mạng: Chỉ Offline (0% Data / Ngủ)");
-    [sheet addAction:[UIAlertAction actionWithTitle:netLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.netMode = (self.netMode + 1) % 3;
-        [[NSUserDefaults standardUserDefaults] setInteger:self.netMode forKey:@"VSToolsNetMode"];
-        NSString *desc = en
-            ? ((self.netMode == 0) ? @"Use Online TTS on Wi-Fi only; auto switch to Offline on Cellular." : (self.netMode == 1) ? @"Use Online TTS on both Wi-Fi and Cellular." : @"Offline TTS only (0% Data).")
-            : ((self.netMode == 0) ? @"Chỉ dùng giọng Online (Google) khi có Wi-Fi. Khi dùng 4G sẽ tự chuyển sang giọng iOS Offline." : (self.netMode == 1) ? @"Luôn dùng giọng Online (Google) trên cả Wi-Fi và 4G." : @"Chỉ dùng giọng iOS Offline (0% Data, tiết kiệm pin khi ngủ).");
-        [self showToast:desc];
-    }]];
-
-    NSString *fbLabel = en
-        ? (self.fallbackToOfflineEnabled ? @"🛡 Fallback to Offline on Error: ON" : @"🛡 Fallback to Offline on Error: OFF")
-        : (self.fallbackToOfflineEnabled ? @"🛡 Dự phòng giọng iOS khi lag: BẬT" : @"🛡 Dự phòng giọng iOS khi lag: TẮT");
-    [sheet addAction:[UIAlertAction actionWithTitle:fbLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.fallbackToOfflineEnabled = !self.fallbackToOfflineEnabled;
-        [[NSUserDefaults standardUserDefaults] setBool:self.fallbackToOfflineEnabled forKey:@"VSToolsFallbackOffline"];
-        [self showToast:(self.fallbackToOfflineEnabled
-            ? (en ? @"Fallback ON: switches to iOS voice when Google TTS fails." : @"Đã BẬT: tự chuyển sang giọng iOS nếu Google TTS lỗi mạng.")
-            : (en ? @"Fallback OFF: retries Google TTS instead of switching voice." : @"Đã TẮT: giữ nguyên giọng Google và tự thử lại khi mạng lag."))];
-    }]];
-
-    NSString *scrLabel = en
-        ? (self.keepScreenOn ? @"☀️ Keep Screen On while reading: ON" : @"☀️ Keep Screen On while reading: OFF")
-        : (self.keepScreenOn ? @"☀️ Giữ sáng màn hình khi đọc: BẬT" : @"☀️ Giữ sáng màn hình khi đọc: TẮT");
-    [sheet addAction:[UIAlertAction actionWithTitle:scrLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.keepScreenOn = !self.keepScreenOn;
-        [[NSUserDefaults standardUserDefaults] setBool:self.keepScreenOn forKey:@"VSToolsKeepScreenOn"];
-        [UIApplication sharedApplication].idleTimerDisabled = (self.keepScreenOn && self.isPlaying && !self.isPaused);
-        [self showToast:(self.keepScreenOn
-            ? (en ? @"Keep Screen On enabled while TTS is playing." : @"Đã BẬT giữ sáng màn hình khi TTS đang đọc (tự tắt khi dừng hoặc hết giờ hẹn ⏱).")
-            : (en ? @"Keep Screen On disabled." : @"Đã TẮT giữ sáng màn hình."))];
-    }]];
-
-    NSString *hlLabel = en
-        ? (self.highlightEnabled ? @"✨ Sentence Highlight: ON" : @"✨ Sentence Highlight: OFF")
-        : (self.highlightEnabled ? @"✨ Highlight câu đang đọc: BẬT" : @"✨ Highlight câu đang đọc: TẮT");
-    [sheet addAction:[UIAlertAction actionWithTitle:hlLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.highlightEnabled = !self.highlightEnabled;
-        [[NSUserDefaults standardUserDefaults] setBool:self.highlightEnabled forKey:@"VSToolsHighlightEnabled"];
-        if (!self.highlightEnabled) [self clearHighlightInReader];
-    }]];
-
-    NSString *uiLangLabel = en ? @"🌍 UI Language: English (Switch to Tiếng Việt)" : @"🌍 Ngôn ngữ giao diện: Tiếng Việt (Đổi English)";
-    [sheet addAction:[UIAlertAction actionWithTitle:uiLangLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self setSyncedLanguage:(en ? @"vi" : @"en")];
-        [self showToast:([self isEnglishUI] ? @"Language switched to English." : @"Đã chuyển ngôn ngữ sang Tiếng Việt.")];
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"🗑 Clear WebView/URL Cache" : @"🗑 Xóa Cache (Khi lỗi ảnh/mạng)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self flushCacheAndRefreshUI:^{
-            [self showToast:(en ? @"Cleared URLSession & WebView cache." : @"Đã xóa cache URLSession & WebView (giữ nguyên Cloudflare cookies).")];
-        }];
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"👁 Hide VS Button (3-finger tap to restore)" : @"👁 Ẩn nút VS (Chạm 3 ngón để mở lại)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        self.floatingBtn.hidden = YES;
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Close" : @"Đóng") style:UIAlertActionStyleCancel handler:nil]];
-
-    if (sheet.popoverPresentationController && self.floatingBtn) {
-        sheet.popoverPresentationController.sourceView = self.floatingBtn;
-        sheet.popoverPresentationController.sourceRect = self.floatingBtn.bounds;
+    if (self.isPlaying || self.chunks.count > 0) {
+        [self showMiniPlayerAnimated];
+        return;
     }
-    [presenter presentViewController:sheet animated:YES completion:nil];
+    [self extractVisibleTextWithCompletion:^(NSString *text, NSString *debugInfo) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *cleaned = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (cleaned.length > 0) {
+                [self startTTSWithText:cleaned debugInfo:debugInfo];
+            } else {
+                [self showMiniPlayerAnimated];
+                [self refreshUILanguageLabels];
+                self.statusLabel.text = [self formattedStatusTextWithState:([self isEnglishUI] ? @"TTS Ready" : @"TTS Sẵn Sàng")];
+                self.snippetLabel.text = [self isEnglishUI]
+                    ? @"Open a novel chapter and tap ▶ (or long-press text)."
+                    : @"Mở trang truyện chữ rồi bấm ▶ (hoặc chạm giữ vào chữ).";
+            }
+        });
+    }];
 }
 
 @end
