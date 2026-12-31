@@ -1287,7 +1287,9 @@
             if (self.prevCpuSampleDate && totalUsec >= self.prevCpuTotalTime) {
                 NSTimeInterval dt = [now timeIntervalSinceDate:self.prevCpuSampleDate];
                 if (dt > 0.2) {
-                    self.cachedCpuPercent = MIN(400.0, ((double)(totalUsec - self.prevCpuTotalTime) / (dt * 1000000.0)) * 100.0);
+                    NSUInteger cores = MAX((NSUInteger)1, [NSProcessInfo processInfo].activeProcessorCount);
+                    double rawPct = ((double)(totalUsec - self.prevCpuTotalTime) / (dt * 1000000.0)) * 100.0;
+                    self.cachedCpuPercent = MIN(100.0, rawPct / (double)cores);
                 }
             }
             self.prevCpuTotalTime = totalUsec;
@@ -1308,7 +1310,7 @@
                     : (ts == NSProcessInfoThermalStateFair) ? (en ? @"🌤 Warm" : @"🌤 Ấm")
                     : (ts == NSProcessInfoThermalStateSerious) ? (en ? @"🔥 Hot" : @"🔥 Nóng")
                     : (en ? @"🚨 Crit" : @"🚨 Quá nhiệt");
-    return [NSString stringWithFormat:@"CPU %d%% · RAM %ldMB · %@", (int)llround(self.cachedCpuPercent), (long)ramMB, therm];
+    return [NSString stringWithFormat:@"CPU %d%%  ·  RAM %ld MB  ·  %@", (int)llround(self.cachedCpuPercent), (long)ramMB, therm];
 }
 
 - (NSString *)formattedStatusTextWithState:(NSString *)stateText {
@@ -1603,7 +1605,6 @@
             if (wav && [self playAudioData:wav ext:@"wav" token:tok]) {
                 [self updateMiniPlayerUIWithState:@"Đang đọc" dotColor:[UIColor systemGreenColor]];
                 [self fetchVieNeuTTSForIndex:(self.currentChunk + 1) token:tok completion:nil];
-                [self fetchVieNeuTTSForIndex:(self.currentChunk + 2) token:tok completion:nil];
                 return;
             }
             if (self.fallbackMode == 1) {
