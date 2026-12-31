@@ -321,36 +321,42 @@
 
     if (titleAction) {
         UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
-        tb.frame = CGRectMake(6, 0, w - 76, h);
+        tb.frame = CGRectMake(6, 0, w - 84, h);
         tb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         [tb setTitle:title forState:UIControlStateNormal];
         [tb setTitleColor:[UIColor colorWithWhite:0.90 alpha:1.0] forState:UIControlStateNormal];
         tb.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        tb.titleLabel.adjustsFontSizeToFitWidth = YES;
+        tb.titleLabel.minimumScaleFactor = 0.80;
         tb.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [tb addTarget:self action:titleAction forControlEvents:UIControlEventTouchUpInside];
         [box addSubview:tb];
         if (outTitleLabel) *outTitleLabel = (UILabel *)tb;
     } else {
-        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, w - 78, h)];
+        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(8, 0, w - 86, h)];
         tl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
         tl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+        tl.adjustsFontSizeToFitWidth = YES;
+        tl.minimumScaleFactor = 0.80;
         tl.text = title;
         [box addSubview:tl];
         if (outTitleLabel) *outTitleLabel = tl;
     }
 
     UIButton *mBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    mBtn.frame = CGRectMake(w - 70, 2, 22, h - 4);
+    mBtn.frame = CGRectMake(w - 78, 2, 20, h - 4);
     [mBtn setTitle:@"−" forState:UIControlStateNormal];
     [mBtn setTitleColor:[UIColor colorWithWhite:0.85 alpha:1.0] forState:UIControlStateNormal];
     mBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
     [mBtn addTarget:self action:minusAction forControlEvents:UIControlEventTouchUpInside];
     [box addSubview:mBtn];
 
-    UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(w - 49, 0, 28, h)];
+    UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(w - 58, 0, 36, h)];
     vl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
     vl.textColor = [UIColor whiteColor];
     vl.textAlignment = NSTextAlignmentCenter;
+    vl.adjustsFontSizeToFitWidth = YES;
+    vl.minimumScaleFactor = 0.80;
     [box addSubview:vl];
     if (outValLabel) *outValLabel = vl;
 
