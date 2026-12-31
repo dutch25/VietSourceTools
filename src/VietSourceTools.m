@@ -5,6 +5,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <Network/Network.h>
 #import <mach/mach.h>
+#import <sys/resource.h>
 #import <objc/message.h>
 #import "AmbientAudioSynth.h"
 #import "VieNeuEngine.h"
@@ -51,7 +52,7 @@
 @property (nonatomic, strong) UILabel *speedValueLabel;
 @property (nonatomic, strong) UIButton *voiceBtn;
 @property (nonatomic, strong) UIButton *autoBtn;
-@property (nonatomic, strong) UIButton *sleepBtn;
+@property (nonatomic, strong) UILabel *sleepValueLabel;
 @property (nonatomic, strong) UIButton *expandBtn;
 @property (nonatomic, strong) UIView *expandedPanel;
 @property (nonatomic, strong) UILabel *volLabel;
@@ -103,6 +104,8 @@
 @property (nonatomic, assign) uint64_t prevCpuTotalTime;
 @property (nonatomic, strong) NSDate *prevCpuSampleDate;
 @property (nonatomic, assign) double cachedCpuPercent;
+@property (nonatomic, strong) NSTimer *readerCheckTimer;
+@property (nonatomic, assign) BOOL userHidFloatingBtn;
 @property (nonatomic, strong) NSDate *listenSessionStart;
 @property (nonatomic, assign) NSTimeInterval listenAccumulatedSec;
 @property (nonatomic, assign) NSInteger pagesReadCount;
@@ -301,6 +304,14 @@
     self.overlayWindow = ov;
     self.floatingBtn = btn;
     [self attachToggleGestureToAppWindows];
+    [self updateReaderVisibility];
+
+    __weak typeof(self) weakSelf = self;
+    self.readerCheckTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        if (!weakSelf || weakSelf.isInBackground) return;
+        [weakSelf updateReaderVisibility];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.readerCheckTimer forMode:NSRunLoopCommonModes];
 }
 
 - (UIView *)makeStepperBoxWithFrame:(CGRect)frame
@@ -576,7 +587,7 @@
     slpVal.textAlignment = NSTextAlignmentRight;
     slpVal.text = en ? @"Off ▾" : @"Tắt ▾";
     [slpCard addSubview:slpVal];
-    self.sleepBtn = (UIButton *)slpVal;
+    self.sleepValueLabel = slpVal;
     [exp addSubview:slpCard];
 
     // Row 3: Dedicated Fallback segmented row [Off | iOS | VieNeu]
@@ -695,6 +706,75 @@
         self.floatingBtn.center = c;
     }
     [self attachToggleGestureToAppWindows];
+    [self updateReaderVisibility];
+}
+
+- (BOOL)scanViewForNovelReader:(UIView *)view inWindow:(UIWindow *)win {
+    if (!view || view.hidden || view.alpha < 0.05) return NO;
+    if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)view;
+        if (!tv.editable && tv.text.length >= 40 && tv.bounds.size.height >= 140.0) {
+            return YES;
+        }
+    }
+    if ([view isKindOfClass:[WKWebView class]]) {
+        if (view.bounds.size.height >= 200.0 && view.bounds.size.width >= 200.0) {
+            return YES;
+        }
+    }
+    if ([view isKindOfClass:[UIScrollView class]] &&
+        ![view isKindOfClass:[UITableView class]] &&
+        ![view isKindOfClass:[UICollectionView class]]) {
+        if (view.bounds.size.height >= 240.0 && view.bounds.size.width >= 200.0) {
+            for (UIView *sub in view.subviews) {
+                if ([sub isKindOfClass:[UILabel class]] && !sub.hidden && ((UILabel *)sub).text.length >= 100) {
+                    return YES;
+                }
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        if ([self scanViewForNovelReader:sub inWindow:win]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)isNovelReaderActive {
+    UIWindow *appWin = [self appContentWindow];
+    if (!appWin) return NO;
+    UIViewController *topVC = [self topViewControllerFrom:appWin.rootViewController];
+    while (topVC.presentingViewController &&
+           (topVC.modalPresentationStyle == UIModalPresentationPopover ||
+            topVC.modalPresentationStyle == UIModalPresentationFormSheet ||
+            topVC.modalPresentationStyle == UIModalPresentationPageSheet ||
+            [topVC isKindOfClass:[UIAlertController class]])) {
+        topVC = topVC.presentingViewController;
+    }
+    if (!topVC) return NO;
+    NSString *vcName = NSStringFromClass([topVC class]) ?: @"";
+    if ([vcName rangeOfString:@"ImageReader" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [vcName rangeOfString:@"MangaReader" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return NO;
+    }
+    UIView *scanRoot = topVC.view ?: appWin;
+    return [self scanViewForNovelReader:scanRoot inWindow:appWin];
+}
+
+- (void)updateReaderVisibility {
+    if (!self.floatingBtn) return;
+    BOOL inNovel = [self isNovelReaderActive];
+    BOOL shouldShow = inNovel || self.isPlaying;
+    if (shouldShow) {
+        if (self.floatingBtn.hidden && !self.userHidFloatingBtn) {
+            self.floatingBtn.hidden = NO;
+        }
+    } else {
+        self.floatingBtn.hidden = YES;
+        if (self.miniPlayer && !self.miniPlayer.hidden) {
+            self.miniPlayer.hidden = YES;
+        }
+        self.userHidFloatingBtn = NO;
+    }
 }
 
 - (void)handleDragBtn:(UIPanGestureRecognizer *)pan {
@@ -722,7 +802,9 @@
 }
 
 - (void)toggleButton {
+    if (![self isNovelReaderActive] && !self.isPlaying) return;
     self.floatingBtn.hidden = !self.floatingBtn.hidden;
+    self.userHidFloatingBtn = self.floatingBtn.hidden;
     [self bringToFrontIfNeeded];
 }
 
@@ -1063,6 +1145,7 @@
 
 - (void)handleLongPressRead:(UILongPressGestureRecognizer *)lp {
     if (lp.state != UIGestureRecognizerStateBegan) return;
+    if (![self isNovelReaderActive]) return;
     UIWindow *appWin = [self appContentWindow];
     if (!appWin) return;
     CGPoint ptInWin = [lp locationInView:appWin];
@@ -1276,32 +1359,21 @@
 }
 
 - (NSString *)currentTelemetrySummary {
-    // Sample CPU % via mach task_threads every >= 1.0s
+    // Sample CPU % via getrusage (safe, zero Mach port allocations) every >= 1.0s
     NSDate *now = [NSDate date];
     if (!self.prevCpuSampleDate || [now timeIntervalSinceDate:self.prevCpuSampleDate] >= 1.0) {
-        thread_array_t threadList = NULL;
-        mach_msg_type_number_t threadCount = 0;
-        uint64_t totalUsec = 0;
-        if (task_threads(mach_task_self(), &threadList, &threadCount) == KERN_SUCCESS) {
-            for (mach_msg_type_number_t i = 0; i < threadCount; i++) {
-                thread_basic_info_data_t info;
-                mach_msg_type_number_t infoCount = THREAD_BASIC_INFO_COUNT;
-                if (thread_info(threadList[i], THREAD_BASIC_INFO, (thread_info_t)&info, &infoCount) == KERN_SUCCESS) {
-                    if (!(info.flags & TH_FLAGS_IDLE)) {
-                        totalUsec += (uint64_t)info.user_time.seconds * 1000000ULL + (uint64_t)info.user_time.microseconds;
-                        totalUsec += (uint64_t)info.system_time.seconds * 1000000ULL + (uint64_t)info.system_time.microseconds;
-                    }
+        struct rusage ru;
+        if (getrusage(RUSAGE_SELF, &ru) == 0) {
+            uint64_t totalUsec = (uint64_t)ru.ru_utime.tv_sec * 1000000ULL + (uint64_t)ru.ru_utime.tv_usec
+                               + (uint64_t)ru.ru_stime.tv_sec * 1000000ULL + (uint64_t)ru.ru_stime.tv_usec;
+            if (self.prevCpuSampleDate && totalUsec >= self.prevCpuTotalTime) {
+                NSTimeInterval dt = [now timeIntervalSinceDate:self.prevCpuSampleDate];
+                if (dt > 0.2) {
+                    self.cachedCpuPercent = MIN(400.0, ((double)(totalUsec - self.prevCpuTotalTime) / (dt * 1000000.0)) * 100.0);
                 }
             }
-            vm_deallocate(mach_task_self(), (vm_address_t)threadList, threadCount * sizeof(thread_t));
+            self.prevCpuTotalTime = totalUsec;
         }
-        if (self.prevCpuSampleDate && totalUsec >= self.prevCpuTotalTime) {
-            NSTimeInterval dt = [now timeIntervalSinceDate:self.prevCpuSampleDate];
-            if (dt > 0.2) {
-                self.cachedCpuPercent = MIN(400.0, ((double)(totalUsec - self.prevCpuTotalTime) / (dt * 1000000.0)) * 100.0);
-            }
-        }
-        self.prevCpuTotalTime = totalUsec;
         self.prevCpuSampleDate = now;
     }
 
@@ -2015,9 +2087,9 @@ fallback_player:
 }
 
 - (void)updateSleepButtonTitle {
-    if (!self.sleepBtn) return;
+    if (!self.sleepValueLabel) return;
     BOOL en = [self isEnglishUI];
-    UILabel *lbl = (UILabel *)self.sleepBtn;
+    UILabel *lbl = self.sleepValueLabel;
     if (self.sleepMinutes == -1) {
         lbl.text = en ? @"End ▾" : @"Hết ▾";
     } else if (self.sleepMinutes > 0 && self.sleepEndDate) {
@@ -2144,9 +2216,9 @@ fallback_player:
         [self promptCustomSleepMinutes];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:(en ? @"Cancel" : @"Đóng") style:UIAlertActionStyleCancel handler:nil]];
-    if (sheet.popoverPresentationController && self.sleepBtn) {
-        sheet.popoverPresentationController.sourceView = self.sleepBtn;
-        sheet.popoverPresentationController.sourceRect = self.sleepBtn.bounds;
+    if (sheet.popoverPresentationController && self.sleepValueLabel) {
+        sheet.popoverPresentationController.sourceView = self.sleepValueLabel;
+        sheet.popoverPresentationController.sourceRect = self.sleepValueLabel.bounds;
     }
     [presenter presentViewController:sheet animated:YES completion:nil];
 }
@@ -3123,6 +3195,10 @@ fallback_player:
 }
 
 - (void)showMenu {
+    if (![self isNovelReaderActive] && !self.isPlaying) {
+        [self updateReaderVisibility];
+        return;
+    }
     if (!self.miniPlayer.hidden) {
         [self minimizePlayerTapped];
         return;
