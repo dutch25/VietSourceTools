@@ -1113,7 +1113,8 @@ static NSData *pcmFloatToWavData(const float *samples, size_t count, uint32_t sa
         int32_t codeLen = (int32_t)nFrames;
         std::vector<int64_t> lenShape = {1};
         const char *cInNames[] = {"audio_codes", "audio_code_lengths"};
-        const char *cOutNames[] = {"waveform"};
+        Ort::AllocatedStringPtr cOut0 = _sessCodec->GetOutputNameAllocated(0, alloc);
+        const char *cOutNames[] = {cOut0.get()};
         std::vector<Ort::Value> cIns;
         cIns.push_back(Ort::Value::CreateTensor<int32_t>(memInfo, allCodes.data(), allCodes.size(), codeShape.data(), 3));
         cIns.push_back(Ort::Value::CreateTensor<int32_t>(memInfo, &codeLen, 1, lenShape.data(), 1));

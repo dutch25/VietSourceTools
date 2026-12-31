@@ -1302,14 +1302,14 @@
     });
 }
 
-- (void)fetchVieNeuTTSForIndex:(NSInteger)idx token:(NSUInteger)token completion:(void (^ _Nullable)(NSData * _Nullable wav))completion {
+- (void)fetchVieNeuTTSForIndex:(NSInteger)idx token:(NSUInteger)token completion:(void (^ _Nullable)(NSData * _Nullable wav, NSString * _Nullable errMsg))completion {
     if (token != self.sessionToken || idx < 0 || idx >= (NSInteger)self.chunks.count) {
-        if (completion) completion(nil);
+        if (completion) completion(nil, nil);
         return;
     }
     NSData *cached = self.audioCache[@(idx)];
     if (cached) {
-        if (completion) completion(cached);
+        if (completion) completion(cached, nil);
         return;
     }
     NSString *text = self.chunks[idx];
@@ -1329,9 +1329,9 @@
             if (!weakSelf || token != weakSelf.sessionToken) return;
             if (ok && wav.length > 44) {
                 weakSelf.audioCache[@(idx)] = wav;
-                if (completion) completion(wav);
+                if (completion) completion(wav, nil);
             } else {
-                if (completion) completion(nil);
+                if (completion) completion(nil, errMsg ?: @"VieNeu error");
             }
         });
     });
@@ -1367,7 +1367,7 @@
             return;
         }
         [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
-        [self fetchVieNeuTTSForIndex:self.currentChunk token:tok completion:^(NSData *wav) {
+        [self fetchVieNeuTTSForIndex:self.currentChunk token:tok completion:^(NSData *wav, NSString *errMsg) {
             if (tok != self.sessionToken || self.isPaused) return;
             if (wav) {
                 NSError *err = nil;
@@ -1384,7 +1384,11 @@
                     return;
                 }
             }
-            [self speakChunkOffline:self.currentChunk];
+            if (self.fallbackToOfflineEnabled) {
+                [self speakChunkOffline:self.currentChunk];
+            } else {
+                [self updateMiniPlayerUIWithState:(errMsg ?: @"VieNeu lỗi") dotColor:[UIColor systemRedColor]];
+            }
         }];
     } else if ([self isOnlineVoiceSelected]) {
         [self updateMiniPlayerUIWithState:@"Đang tải" dotColor:[UIColor systemYellowColor]];
@@ -1554,9 +1558,29 @@
     [self.audioCache removeAllObjects];
     [self stopAudioOnly];
     if (self.chunks.count > 0) {
-        NSString *joined = [self.chunks componentsJoinedByString:@"\n"];
-        [self buildChunksFromText:joined];
-        self.currentChunk = MIN(self.currentChunk, MAX(0, (NSInteger)self.chunks.count - 1));
+        NSString *curText = (self.currentChunk >= 0 && self.currentChunk < (NSInteger)self.chunks.count)
+            ? self.chunks[self.currentChunk]
+            : nil;
+        NSUInteger maxLen = [vid hasPrefix:@"google_"] ? 155 : 220;
+        BOOL needsRebuild = NO;
+        for (NSString *c in self.chunks) {
+            if (c.length > maxLen) { needsRebuild = YES; break; }
+        }
+        if (needsRebuild) {
+            NSString *joined = [self.chunks componentsJoinedByString:@"\n"];
+            [self buildChunksFromText:joined];
+            if (curText.length >= 4) {
+                NSString *anchor = [curText substringToIndex:MIN((NSUInteger)24, curText.length)];
+                for (NSInteger i = 0; i < (NSInteger)self.chunks.count; i++) {
+                    if ([self.chunks[i] rangeOfString:anchor options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                        [curText rangeOfString:self.chunks[i] options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                        self.currentChunk = i;
+                        break;
+                    }
+                }
+            }
+            self.currentChunk = MIN(self.currentChunk, MAX(0, (NSInteger)self.chunks.count - 1));
+        }
         self.isPlaying = YES;
         [self playCurrentChunk];
     }
